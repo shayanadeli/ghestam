@@ -75,8 +75,10 @@ Open **[@ghestmbot](https://t.me/ghestmbot)** in Telegram and send `/start`.
 
 یک اپلیکیشن سبک و کاملاً فارسی (با **تقویم شمسی**) برای مدیریت اقساط، وام‌ها و خریدهای قسطی که روی **Cloudflare Workers** و پایگاه داده **Cloudflare D1** اجرا می‌شود. می‌توانید هم به‌صورت مستقیم داخل تلگرام (**Telegram Mini App**) از آن استفاده کنید و هم آن را به شکل **PWA** روی گوشی یا کامپیوتر نصب نمایید.
 
-- **🤖 ربات تلگرام:** [@ghestmbot](https://t.me/ghestmbot)
-- **🌐 آدرس وب‌اپ / ورکر:** [ghestam.wandering-queen-6be1.workers.dev](https://ghestam.wandering-queen-6be1.workers.dev/)
+- **🤖 ربات تلگرام:**
+[@ghestmbot](https://t.me/ghestmbot)
+- **🌐 آدرس وب‌اپ / ورکر:** 
+[ghestam.wandering-queen-6be1.workers.dev](https://ghestam.wandering-queen-6be1.workers.dev/)
 
 ---
 
