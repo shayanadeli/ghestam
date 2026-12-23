@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS plan_shares (
   share_token TEXT NOT NULL UNIQUE,
   member_user_id INTEGER,
   member_label TEXT NOT NULL DEFAULT '',
-  share_ratio REAL NOT NULL DEFAULT 0.5,
+  share_ratio REAL NOT NULL DEFAULT 0.5 CHECK (share_ratio >= 0 AND share_ratio <= 1),
   role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('viewer', 'editor')),
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE CASCADE,
@@ -34,3 +34,4 @@ CREATE TABLE IF NOT EXISTS plan_shares (
 
 CREATE INDEX IF NOT EXISTS idx_plan_shares_plan_id ON plan_shares(plan_id);
 CREATE INDEX IF NOT EXISTS idx_plan_shares_member ON plan_shares(member_user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_plan_shares_plan_member ON plan_shares(plan_id, member_user_id) WHERE member_user_id IS NOT NULL;

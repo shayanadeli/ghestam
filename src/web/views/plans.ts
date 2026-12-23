@@ -11,6 +11,7 @@ import {
 } from '../format';
 import { esc } from '../dom';
 import { icon } from '../icons';
+import { isBlurred } from '../prefs';
 import { installmentsOf, state } from '../store';
 import { jalaliFieldHtml } from '../jalali-field';
 
@@ -58,6 +59,7 @@ function installmentEditor(item: Installment): string {
             class="input mono"
             id="inst-amount-${item.id}"
             name="amount"
+            type="${isBlurred() ? 'password' : 'text'}"
             inputmode="numeric"
             value="${esc(String(item.amount))}"
             required
@@ -101,6 +103,7 @@ function planCard(plan: Plan): string {
   const expanded = state.expandedPlanId === plan.id;
   const isCheck = plan.plan_type === 'check';
   const isSingle = plan.plan_type === 'single';
+  const showExtra = isCheck || isSingle || Boolean(plan.sayadi_id || plan.recipient_name);
 
   return `
     <article class="plan-card" data-plan-id="${plan.id}">
@@ -145,7 +148,7 @@ function planCard(plan: Plan): string {
       </div>
 
       ${
-        isCheck || isSingle
+        showExtra
           ? `<div class="plan-details">
               ${
                 plan.sayadi_id
@@ -173,7 +176,8 @@ function planCard(plan: Plan): string {
                   type="button"
                   class="copy-mini"
                   data-action="copy"
-                  data-copy="${esc(plan.payment_info)}"
+                  data-copy="${esc(encodeURIComponent(plan.payment_info))}"
+                  data-copy-encoded="true"
                   aria-label="کپی اطلاعات پرداخت"
                 >${icon('copy')} کپی</button>
               </div>

@@ -69,7 +69,7 @@ function renderWorkerHtmlPage(title: string, bodyHtml: string): string {
     @media (prefers-color-scheme: dark) {
       :root { --bg:#171816; --surface:#20221F; --border:#323530; --text:#ECEAE4; --muted:#A1A39B; --primary:#45A088; --primary-fg:#0F1412; }
     }
-    * { box-sizing: border-box; font-family: 'Vazirmatn', system-ui, sans-serif; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; }
     button, input { font-family: inherit; }
   </style>
 </head>

@@ -1,274 +1,342 @@
 /**
- * Settings tab: appearance (theme, color mode), profile & reminders, privacy PIN,
- * calendar feed, permanent login link and JSON backup.
+ * Settings view: appearance (palette + color mode), profile/income,
+ * reminders, privacy PIN, calendar/login links and backup export/import.
  */
+
 import type { User } from '../../shared/types';
 import { THEME_LIST } from '../../shared/persian';
-import { COLOR_MODE_LABELS, faNum, parseCount } from '../format';
+import { COLOR_MODE_LABELS, faNum } from '../format';
 import { esc } from '../dom';
 import { icon } from '../icons';
+import { isBlurred } from '../prefs';
 import { state } from '../store';
 
-function switches(user: User): string {
-  const rows: Array<{ key: 'weekly_summary' | 'overdue_reminder'; label: string; desc: string; on: boolean }> = [
-    {
-      key: 'weekly_summary',
-      label: 'خلاصه هفتگی جمعه‌ها',
-      desc: 'هر جمعه خلاصه قسط‌های هفته پیش رو در تلگرام ارسال می‌شود.',
-      on: user.weekly_summary,
-    },
-    {
-      key: 'overdue_reminder',
-      label: 'یادآوری قسط‌های معوق',
-      desc: 'اگر قسطی از سررسیدش گذشته باشد، هر روز یادآوری می‌شود.',
-      on: user.overdue_reminder,
-    },
-  ];
-  return rows
-    .map(
-      (row) => `
-      <div class="switch-row">
-        <div>
-          <div class="switch-label">${esc(row.label)}</div>
-          <div class="switch-desc">${esc(row.desc)}</div>
-        </div>
-        <button
-          type="button"
-          class="switch${row.on ? ' is-on' : ''}"
-          role="switch"
-          aria-checked="${row.on ? 'true' : 'false'}"
-          aria-label="${esc(row.label)}"
-          data-action="toggle-setting"
-          data-key="${row.key}"
-          data-on="${row.on ? '1' : '0'}"
-        ></button>
-      </div>`,
-    )
-    .join('');
+const MODES = ['auto', 'light', 'dark'] as const;
+
+function formatRemindDays(days: number[]): string {
+  return days.map((day) => faNum(day)).join('، ');
 }
 
-function pinSection(user: User): string {
-  if (user.pin_enabled) {
-    return `
-      <div class="card">
-        <div class="section-head" style="padding:0 0 10px;margin-bottom:10px">
-          <div>
-            <div class="section-title">قفل حریم خصوصی (PIN)</div>
-            <div class="section-sub">برای ورود مجدد به برنامه روی این دستگاه، PIN لازم می‌شود.</div>
-          </div>
-        </div>
-        <form data-form="pin-change" novalidate>
-          <div class="form-grid">
-            <div class="field">
-              <label class="label" for="pin-current">PIN فعلی</label>
-              <input class="input mono" id="pin-current" name="current_pin" type="password" inputmode="numeric" maxlength="8" autocomplete="current-password" required />
-            </div>
-            <div class="field">
-              <label class="label" for="pin-new">PIN جدید</label>
-              <input class="input mono" id="pin-new" name="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" required />
-            </div>
-          </div>
-          <p class="error-text hidden" data-error></p>
-          <div class="row" style="margin-top:10px">
-            <button type="submit" class="btn btn-primary btn-sm">تغییر PIN</button>
-          </div>
-        </form>
-        <div class="divider" style="margin:14px 0"></div>
-        <form data-form="pin-remove" novalidate>
-          <div class="form-grid">
-            <div class="field">
-              <label class="label" for="pin-remove-current">PIN فعلی برای حذف</label>
-              <input class="input mono" id="pin-remove-current" name="current_pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off" required />
-            </div>
-          </div>
-          <p class="error-text hidden" data-error></p>
-          <div class="row" style="margin-top:10px">
-            <button type="submit" class="btn btn-danger btn-sm">${icon('trash')} حذف قفل PIN</button>
-          </div>
-        </form>
-      </div>`;
+function hourOptions(selected: number): string {
+  let html = '';
+  for (let hour = 0; hour <= 23; hour++) {
+    const label = `${faNum(String(hour).padStart(2, '0'))}:۰۰`;
+    html += `<option value="${hour}"${hour === selected ? ' selected' : ''}>${label}</option>`;
   }
+  return html;
+}
+
+function themeCard(user: User): string {
   return `
-    <div class="card">
-      <div class="section-head" style="padding:0 0 10px;margin-bottom:10px">
+    <section class="card stack" aria-label="ظاهر برنامه">
+      <div class="section-head" style="margin-bottom:0">
         <div>
-          <div class="section-title">قفل حریم خصوصی (PIN)</div>
-          <div class="section-sub">با تعیین PIN ۴ تا ۸ رقمی، هنگام باز کردن برنامه قفل صفحه نمایش داده می‌شود.</div>
+          <div class="section-title">ظاهر برنامه</div>
+          <div class="section-sub">پوسته رنگی و حالت روشن یا تیره</div>
         </div>
       </div>
-      <form data-form="pin-set" novalidate>
+      <div>
+        <div class="label" style="margin-bottom:6px">پوسته رنگی</div>
+        <div class="theme-grid">
+          ${THEME_LIST.map(
+            (theme) => `
+              <button
+                type="button"
+                class="theme-swatch${user.theme === theme.id ? ' is-active' : ''}"
+                data-action="set-theme"
+                data-theme="${theme.id}"
+                aria-pressed="${user.theme === theme.id ? 'true' : 'false'}"
+              >
+                <span class="theme-dot" style="background:${esc(theme.swatch)}"></span>
+                <span class="theme-name">${esc(theme.label)}</span>
+              </button>`,
+          ).join('')}
+        </div>
+      </div>
+      <div>
+        <div class="label" style="margin-bottom:6px">حالت نمایش</div>
+        <div class="segmented segmented--full" role="group" aria-label="حالت نمایش">
+          ${MODES.map(
+            (mode) => `
+              <button
+                type="button"
+                class="${user.color_mode === mode ? 'is-active' : ''}"
+                data-action="set-mode"
+                data-mode="${mode}"
+                aria-pressed="${user.color_mode === mode ? 'true' : 'false'}"
+              >${esc(COLOR_MODE_LABELS[mode])}</button>`,
+          ).join('')}
+        </div>
+        <p class="hint" style="margin-top:6px">در حالت «خودکار»، روشن یا تیره بودن از تنظیمات دستگاه شما پیروی می‌کند.</p>
+      </div>
+    </section>`;
+}
+
+function profileCard(user: User): string {
+  const incomeValue = user.monthly_income === null ? '' : faNum(user.monthly_income);
+  const hideIncome = isBlurred() && incomeValue !== '';
+  return `
+    <section class="card" aria-label="حساب و درآمد">
+      <div class="section-head">
+        <div>
+          <div class="section-title">حساب و درآمد</div>
+          <div class="section-sub">نام نمایشی و درآمد ماهانه برای محاسبه توان خرید</div>
+        </div>
+      </div>
+      <form data-form="profile" novalidate>
         <div class="form-grid">
           <div class="field field--full">
-            <label class="label" for="pin-set-input">PIN جدید (۴ تا ۸ رقم)</label>
-            <input class="input mono" id="pin-set-input" name="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" required />
+            <label class="label" for="set-name">نام نمایشی</label>
+            <input class="input" id="set-name" name="name" value="${esc(user.name)}" autocomplete="name" required />
+          </div>
+          <div class="field field--full">
+            <label class="label" for="set-income">درآمد ماهانه (تومان)</label>
+            <input
+              class="input mono"
+              id="set-income"
+              name="monthly_income"
+              type="${hideIncome ? 'password' : 'text'}"
+              inputmode="numeric"
+              value="${esc(incomeValue)}"
+              placeholder="مثلاً ۲۵٬۰۰۰٬۰۰۰"
+              autocomplete="off"
+            />
+            <span class="hint">خالی بگذارید تا درآمد ماهانه‌ای ثبت نشود.</span>
           </div>
         </div>
-        <p class="error-text hidden" data-error></p>
-        <div class="row" style="margin-top:10px">
-          <button type="submit" class="btn btn-primary btn-sm">${icon('lock')} فعال‌سازی PIN</button>
+        <p class="error-text hidden" data-error role="alert"></p>
+        <div class="row" style="margin-top:6px">
+          <button type="submit" class="btn btn-primary btn-sm">ذخیره مشخصات</button>
         </div>
       </form>
+    </section>`;
+}
+
+function remindersCard(user: User): string {
+  return `
+    <section class="card" aria-label="یادآوری‌ها">
+      <div class="section-head">
+        <div>
+          <div class="section-title">یادآوری‌ها</div>
+          <div class="section-sub">زمان ارسال یادآوری اقساط در تلگرام</div>
+        </div>
+      </div>
+      <form data-form="reminders" novalidate>
+        <div class="form-grid">
+          <div class="field field--full">
+            <label class="label" for="set-remind-days">روزهای یادآوری</label>
+            <input
+              class="input mono"
+              id="set-remind-days"
+              name="remind_days"
+              value="${esc(formatRemindDays(user.remind_days))}"
+              placeholder="۳، ۱، ۰"
+              inputmode="numeric"
+              autocomplete="off"
+            />
+            <span class="hint">چند روز پیش از سررسید یادآوری شود؟ عددها را با ویرگول جدا کنید (۰ تا ۳۰). مثلاً ۳، ۱، ۰</span>
+          </div>
+          <div class="field field--full">
+            <label class="label" for="set-remind-hour">ساعت یادآوری (به وقت تهران)</label>
+            <select class="select" id="set-remind-hour" name="remind_hour">
+              ${hourOptions(user.remind_hour)}
+            </select>
+          </div>
+        </div>
+        <p class="error-text hidden" data-error role="alert"></p>
+        <div class="row" style="margin-top:6px">
+          <button type="submit" class="btn btn-primary btn-sm">ذخیره یادآوری‌ها</button>
+        </div>
+      </form>
+      <div class="divider"></div>
+      <div>
+        <div class="switch-row">
+          <div>
+            <div class="switch-label">خلاصه هفتگی</div>
+            <div class="switch-desc">گزارش هفتگی اقساط و پرداخت‌ها در تلگرام</div>
+          </div>
+          <button
+            type="button"
+            class="switch${user.weekly_summary ? ' is-on' : ''}"
+            role="switch"
+            aria-checked="${user.weekly_summary ? 'true' : 'false'}"
+            aria-label="خلاصه هفتگی"
+            data-action="toggle-setting"
+            data-field="weekly_summary"
+          ></button>
+        </div>
+        <div class="switch-row">
+          <div>
+            <div class="switch-label">یادآوری سررسید گذشته</div>
+            <div class="switch-desc">اگر قسطی پرداخت‌نشده از موعد گذشته باشد، یادآوری شود</div>
+          </div>
+          <button
+            type="button"
+            class="switch${user.overdue_reminder ? ' is-on' : ''}"
+            role="switch"
+            aria-checked="${user.overdue_reminder ? 'true' : 'false'}"
+            aria-label="یادآوری سررسید گذشته"
+            data-action="toggle-setting"
+            data-field="overdue_reminder"
+          ></button>
+        </div>
+      </div>
+    </section>`;
+}
+
+function pinInput(id: string, name: string, label: string, autocomplete = 'off'): string {
+  return `
+    <div class="field">
+      <label class="label" for="${id}">${esc(label)}</label>
+      <input
+        class="input mono"
+        id="${id}"
+        name="${name}"
+        type="password"
+        inputmode="numeric"
+        autocomplete="${autocomplete}"
+        dir="ltr"
+        placeholder="••••"
+      />
     </div>`;
+}
+
+function pinCard(user: User): string {
+  if (user.pin_enabled) {
+    return `
+      <section class="card stack" aria-label="قفل حریم خصوصی">
+        <div class="section-head" style="margin-bottom:0">
+          <div>
+            <div class="section-title">قفل حریم خصوصی (PIN)</div>
+            <div class="section-sub">رمز فعال است؛ هنگام ورود و بازگشت به برنامه قفل می‌شود</div>
+          </div>
+          <span class="badge badge--success">فعال</span>
+        </div>
+        <p class="hint">رمز ۴ تا ۸ رقمی است و فقط برای قفل نمایشی این دستگاه استفاده می‌شود. برای امنیت بیشتر، رمز عبور یا کد یک‌بارمصرف تلگرام را اینجا وارد نکنید.</p>
+        <form data-form="pin-set" novalidate>
+          ${pinInput('pin-change-current', 'current_pin', 'رمز فعلی', 'current-password')}
+          ${pinInput('pin-change-new', 'pin', 'رمز جدید', 'new-password')}
+          ${pinInput('pin-change-confirm', 'pin_confirm', 'تکرار رمز جدید', 'new-password')}
+          <p class="error-text hidden" data-error role="alert"></p>
+          <button type="submit" class="btn btn-primary btn-sm">تغییر رمز</button>
+        </form>
+        <div class="divider" style="margin:0"></div>
+        <form data-form="pin-remove" novalidate>
+          ${pinInput('pin-remove-current', 'current_pin', 'رمز فعلی برای حذف قفل', 'current-password')}
+          <p class="error-text hidden" data-error role="alert"></p>
+          <button type="submit" class="btn btn-danger btn-sm">${icon('lock')} حذف رمز</button>
+        </form>
+      </section>`;
+  }
+
+  return `
+    <section class="card stack" aria-label="قفل حریم خصوصی">
+      <div class="section-head" style="margin-bottom:0">
+        <div>
+          <div class="section-title">قفل حریم خصوصی (PIN)</div>
+          <div class="section-sub">با یک رمز ۴ تا ۸ رقمی، برنامه را قفل کنید</div>
+        </div>
+        <span class="badge">غیرفعال</span>
+      </div>
+      <p class="hint">وقتی این قفل فعال باشد، با باز کردن دوباره برنامه یا برگشت به آن، صفحه قفل نمایش داده می‌شود. این قفل نمایشی است و جایگزین ورود امن نمی‌شود.</p>
+      <form data-form="pin-set" novalidate>
+        ${pinInput('pin-set-new', 'pin', 'رمز جدید', 'new-password')}
+        ${pinInput('pin-set-confirm', 'pin_confirm', 'تکرار رمز جدید', 'new-password')}
+        <p class="error-text hidden" data-error role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-sm">${icon('lock')} تنظیم رمز</button>
+      </form>
+    </section>`;
+}
+
+function linksCard(user: User): string {
+  const origin = window.location.origin;
+  const icsUrl = user.ics_token ? `${origin}/ics/${user.ics_token}` : '';
+  const loginUrl = user.login_token ? `${origin}/u/${user.login_token}` : '';
+
+  return `
+    <section class="card stack" aria-label="لینک‌های اشتراک">
+      <div class="section-head" style="margin-bottom:0">
+        <div>
+          <div class="section-title">لینک‌های اتصال</div>
+          <div class="section-sub">فید تقویم و ورود دائمی</div>
+        </div>
+      </div>
+
+      <div class="field" style="margin-bottom:0">
+        <label class="label" for="ics-url">لینک فید تقویم (ICS)</label>
+        <div class="link-box">
+          <input class="input mono" id="ics-url" dir="ltr" readonly value="${esc(icsUrl)}" aria-label="لینک فید تقویم" />
+          <button type="button" class="btn btn-sm" data-action="copy" data-copy="${esc(icsUrl)}"${icsUrl ? '' : ' disabled'}>
+            ${icon('copy')} کپی
+          </button>
+        </div>
+        <span class="hint">این لینک را در تقویم گوگل یا اپلیکیشن تقویم خود اضافه کنید تا سررسیدها نمایش داده شوند.</span>
+        <div class="row" style="margin-top:8px">
+          <button type="button" class="btn btn-sm" data-action="regenerate-ics">
+            ${icon('refresh')} ساخت لینک جدید
+          </button>
+        </div>
+        <span class="hint">با ساخت لینک جدید، لینک قبلی فید تقویم از کار می‌افتد.</span>
+      </div>
+
+      <div class="divider" style="margin:0"></div>
+
+      <div class="field" style="margin-bottom:0">
+        <label class="label" for="login-url">لینک ورود دائمی</label>
+        ${
+          loginUrl
+            ? `<div class="link-box">
+                <input class="input mono" id="login-url" dir="ltr" readonly value="${esc(loginUrl)}" aria-label="لینک ورود دائمی" />
+                <button type="button" class="btn btn-sm" data-action="copy" data-copy="${esc(loginUrl)}">
+                  ${icon('copy')} کپی
+                </button>
+              </div>`
+            : `<p class="hint">لینک ورود دائمی هنوز ساخته نشده است. با دکمه زیر آن را بسازید یا یک بار از ربات تلگرام وارد شوید.</p>`
+        }
+        <span class="hint">با باز کردن این لینک در مرورگر، بدون تلگرام هم وارد حساب خود می‌شوید.</span>
+        <div class="row" style="margin-top:8px">
+          <button type="button" class="btn btn-sm" data-action="regenerate-login">
+            ${icon('refresh')} ${loginUrl ? 'ساخت لینک ورود جدید' : 'ساخت لینک ورود'}
+          </button>
+        </div>
+        <span class="hint">با ساخت لینک جدید، لینک ورود قبلی نامعتبر می‌شود.</span>
+      </div>
+    </section>`;
+}
+
+function backupCard(): string {
+  return `
+    <section class="card stack" aria-label="پشتیبان‌گیری">
+      <div class="section-head" style="margin-bottom:0">
+        <div>
+          <div class="section-title">پشتیبان‌گیری و بازیابی</div>
+          <div class="section-sub">فایل JSON از طرح‌ها و اقساط</div>
+        </div>
+      </div>
+      <p class="hint">از داده‌های خود یک فایل پشتیبان بگیرید یا فایل پشتیبان قبلی را بازیابی کنید.</p>
+      <div class="row" style="flex-wrap:wrap">
+        <button type="button" class="btn btn-primary btn-sm" data-action="export-backup">
+          ${icon('download')} دانلود پشتیبان
+        </button>
+        <button type="button" class="btn btn-sm" data-action="import-backup">
+          ${icon('upload')} بازیابی از فایل
+        </button>
+        <input type="file" id="backup-file" accept=".json,application/json" class="hidden" aria-hidden="true" tabindex="-1" />
+      </div>
+      <p class="hint">بازیابی افزایشی است؛ طرح‌های فعلی حذف نمی‌شوند و طرح‌های فایل پشتیبان به فهرست شما اضافه می‌شوند.</p>
+    </section>`;
 }
 
 export function settingsView(): string {
   const user = state.user;
   if (!user) return '';
-  const origin = typeof location !== 'undefined' ? location.origin : '';
-  const icsUrl = `${origin}/ics/${user.ics_token}.ics`;
-  const loginUrl = `${origin}/u/${user.login_token}`;
-  const remindDaysValue = user.remind_days.map((d) => faNum(d)).join('، ');
-  const hourOptions = Array.from({ length: 24 }, (_, h) => `<option value="${h}"${h === user.remind_hour ? ' selected' : ''}>${faNum(h)}</option>`).join('');
-
   return `
     <div class="main">
-      <section class="card">
-        <div class="section-head" style="padding:0 0 12px">
-          <div>
-            <div class="section-title">ظاهر برنامه</div>
-            <div class="section-sub">پالت رنگی و حالت نمایش را انتخاب کنید.</div>
-          </div>
-        </div>
-        <div class="theme-grid">
-          ${THEME_LIST.map(
-            (t) => `
-            <button
-              type="button"
-              class="theme-swatch${user.theme === t.id ? ' is-active' : ''}"
-              data-action="set-theme"
-              data-theme="${t.id}"
-              aria-pressed="${user.theme === t.id ? 'true' : 'false'}"
-            >
-              <span class="theme-dot" style="background:${t.swatch}"></span>
-              <span class="theme-name">${esc(t.label)}</span>
-            </button>`,
-          ).join('')}
-        </div>
-        <div class="segmented segmented--full" role="group" aria-label="حالت نمایش" style="margin-top:12px">
-          ${(['auto', 'light', 'dark'] as const)
-            .map(
-              (mode) => `
-            <button
-              type="button"
-              class="${user.color_mode === mode ? 'is-active' : ''}"
-              data-action="set-mode"
-              data-mode="${mode}"
-              aria-pressed="${user.color_mode === mode ? 'true' : 'false'}"
-            >${COLOR_MODE_LABELS[mode]}</button>`,
-            )
-            .join('')}
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="section-head" style="padding:0 0 12px">
-          <div>
-            <div class="section-title">پروفایل و یادآوری‌ها</div>
-            <div class="section-sub">نام، درآمد ماهانه و زمان ارسال یادآوری در تلگرام.</div>
-          </div>
-        </div>
-        <form data-form="settings-profile" novalidate>
-          <div class="form-grid">
-            <div class="field">
-              <label class="label" for="set-name">نام</label>
-              <input class="input" id="set-name" name="name" maxlength="80" value="${esc(user.name)}" />
-            </div>
-            <div class="field">
-              <label class="label" for="set-income">درآمد ماهانه (تومان)</label>
-              <input class="input mono" id="set-income" name="monthly_income" inputmode="numeric" placeholder="اختیاری" value="${user.monthly_income !== null ? esc(String(user.monthly_income)) : ''}" />
-            </div>
-            <div class="field">
-              <label class="label" for="set-remind-days">روزهای یادآوری قبل از سررسید</label>
-              <input class="input" id="set-remind-days" name="remind_days" dir="ltr" value="${esc(remindDaysValue)}" placeholder="مثلاً ۳، ۱، ۰" />
-              <div class="hint">اعداد ۰ تا ۳۰ را با ویرگول جدا کنید.</div>
-            </div>
-            <div class="field">
-              <label class="label" for="set-remind-hour">ساعت یادآوری</label>
-              <select class="select" id="set-remind-hour" name="remind_hour">${hourOptions}</select>
-            </div>
-          </div>
-          <p class="error-text hidden" data-error></p>
-          <div class="row" style="margin-top:12px">
-            <button type="submit" class="btn btn-primary btn-sm">ذخیره تنظیمات</button>
-          </div>
-        </form>
-        <div class="divider" style="margin:14px 0"></div>
-        ${switches(user)}
-      </section>
-
-      ${pinSection(user)}
-
-      <section class="card">
-        <div class="section-head" style="padding:0 0 10px">
-          <div>
-            <div class="section-title">فید تقویم (ICS)</div>
-            <div class="section-sub">این لینک را در Google Calendar یا تقویم گوشی اضافه کنید تا سررسیدها خودکار نمایش داده شوند.</div>
-          </div>
-        </div>
-        <div class="row" style="gap:8px">
-          <input class="input mono" dir="ltr" readonly value="${esc(icsUrl)}" aria-label="لینک فید تقویم" />
-          <button type="button" class="btn btn-ghost btn-sm" data-action="copy" data-copy="${esc(icsUrl)}">${icon('copy')} کپی</button>
-        </div>
-        <div class="row" style="margin-top:10px">
-          <button type="button" class="btn btn-sm" data-action="regen-ics">${icon('refresh')} ساخت لینک جدید</button>
-        </div>
-        <div class="hint" style="margin-top:6px">با ساخت لینک جدید، لینک قبلی از کار می‌افتد.</div>
-      </section>
-
-      <section class="card">
-        <div class="section-head" style="padding:0 0 10px">
-          <div>
-            <div class="section-title">لینک ورود دائمی</div>
-            <div class="section-sub">برای ورود به نسخه وب و نصب PWA روی مرورگر. این لینک حکم رمز عبور را دارد؛ آن را با کسی به اشتراک نگذارید.</div>
-          </div>
-        </div>
-        <div class="row" style="gap:8px">
-          <input class="input mono" dir="ltr" readonly value="${esc(loginUrl)}" aria-label="لینک ورود دائمی" />
-          <button type="button" class="btn btn-ghost btn-sm" data-action="copy" data-copy="${esc(loginUrl)}">${icon('copy')} کپی</button>
-        </div>
-        <div class="row" style="margin-top:10px">
-          <button type="button" class="btn btn-sm" data-action="regen-login">${icon('refresh')} ساخت لینک جدید</button>
-        </div>
-        <div class="hint" style="margin-top:6px">با ساخت لینک جدید، لینک‌های ورود قبلی (/u/…) باطل می‌شوند.</div>
-      </section>
-
-      <section class="card">
-        <div class="section-head" style="padding:0 0 10px">
-          <div>
-            <div class="section-title">پشتیبان‌گیری JSON</div>
-            <div class="section-sub">خروجی کامل از طرح‌ها و اقساط؛ وارد کردن بکاپ فقط داده‌های جدید را اضافه می‌کند و چیزی را حذف نمی‌کند.</div>
-          </div>
-        </div>
-        <div class="row" style="gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn btn-sm" data-action="export-backup">${icon('download')} دانلود بکاپ</button>
-          <label class="btn btn-sm" style="cursor:pointer">
-            ${icon('upload')} وارد کردن بکاپ
-            <input type="file" accept="application/json,.json" data-input="import-backup" class="sr-only" />
-          </label>
-        </div>
-        <p class="hint" style="margin-top:8px">فرمت‌های نسخه ۱ و ۲ پشتیبانی می‌شوند.</p>
-      </section>
-
-      <div class="row" style="justify-content:center;padding-bottom:8px">
-        <button type="button" class="btn btn-ghost btn-sm" data-action="logout">${icon('logout')} خروج از حساب</button>
-      </div>
+      ${themeCard(user)}
+      ${profileCard(user)}
+      ${remindersCard(user)}
+      ${pinCard(user)}
+      ${linksCard(user)}
+      ${backupCard()}
     </div>`;
-}
-
-/** Parses the comma-separated remind_days input into sorted unique 0–30 integers. */
-export function parseRemindDays(raw: string): number[] | null {
-  const normalized = raw
-    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
-    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
-  const parts = normalized
-    .split(/[,،\s]+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const out = new Set<number>();
-  for (const part of parts) {
-    const n = parseCount(part, null);
-    if (n === null || n < 0 || n > 30) return null;
-    out.add(n);
-  }
-  return Array.from(out).sort((a, b) => b - a);
 }

@@ -1,821 +1,1208 @@
 /**
- * Ghestam web / Telegram Mini App entry point.
- * Pure state -> HTML rendering with delegated event handlers.
+ * Ghestam web / Telegram Mini App shell.
+ * Bootstraps auth via GET /api/me, loads plans, and wires all delegated UI
+ * events (navigation, Quick Blur, PIN lock, plans CRUD, installments, settings).
  */
-import '@fontsource-variable/vazirmatn';
+
+import '@fontsource-variable/vazirmatn/index.css';
 import './styles.css';
-import type { CreatePlanInput, UpdatePlanInput, UpdateSettingsInput } from './api';
-import { api, ApiError, onUnauthorized } from './api';
-import { PROVIDER_TEMPLATES } from '../shared/persian';
-import type { ColorMode, ThemeId } from '../shared/types';
+import type { ColorMode, PlanType, ThemeId } from '../shared/types';
+import { toEnglishDigits } from '../shared/persian';
+import {
+  ApiError,
+  api,
+  onUnauthorized,
+  type CreatePlanInput,
+  type UpdatePlanInput,
+  type UpdateSettingsInput,
+} from './api';
 import { esc, fieldValue, setError } from './dom';
 import { faNum, parseAmount, parseCount, todayIso } from './format';
-import { icon, type IconName } from './icons';
+import { icon } from './icons';
+import { applyTheme, isBlurred, setBlurred } from './prefs';
 import { bindJalaliFields, readJalaliField } from './jalali-field';
-import { applyTheme, isBlurred, savedMode, savedPalette, setBlurred } from './prefs';
-import { onRender, render, setState, state, toast } from './store';
 import { haptic, initTelegram } from './telegram';
+import { onRender, planById, render, setState, state, toast, type TabId } from './store';
 import { dashboardView } from './views/dashboard';
-import { planSheetHtml, syncPlanTypeBlocks } from './views/plan-sheet';
 import { plansView } from './views/plans';
-import { parseRemindDays, settingsView } from './views/settings';
+import { settingsView } from './views/settings';
+import { applyPlanTypeVisibility, planSheetView } from './views/plan-sheet';
 
-const root = document.getElementById('app');
-let lockError = '';
+const THEME_IDS: ThemeId[] = ['navy', 'green', 'teal', 'graphite'];
+const MODE_IDS: ColorMode[] = ['auto', 'light', 'dark'];
+const PLAN_TYPES: PlanType[] = ['installment', 'check', 'single'];
 
-function toastHtml(): string {
-  if (!state.toast) return '';
-  const kind = state.toast.kind;
-  return `<div class="toast-wrap"><div class="toast${kind === 'error' ? ' is-error' : ''}">${icon(
-    kind === 'error' ? 'alert' : 'check',
-  )}<span>${esc(state.toast.text)}</span></div></div>`;
+const TABS: { id: TabId; label: string; icon: 'home' | 'list' | 'settings' }[] = [
+  { id: 'dashboard', label: 'خانه', icon: 'home' },
+  { id: 'plans', label: 'اقساط', icon: 'list' },
+  { id: 'settings', label: 'تنظیمات', icon: 'settings' },
+];
+
+function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error && err.message) return err.message;
+  return 'خطایی رخ داد. دوباره تلاش کنید.';
 }
 
-function loadingHtml(): string {
-  return `<div class="boot-screen"><div class="boot-mark">قسطم</div><div class="boot-spinner" aria-hidden="true"></div></div>`;
+function normalizeDigits(raw: string): string {
+  return toEnglishDigits(raw).trim();
 }
 
-function loginHtml(): string {
-  return `<div class="centered">
-    <div class="auth-card">
-      <div class="auth-mark">${icon('lock')}</div>
-      <div class="auth-title">ورود به قسطم</div>
-      <div class="auth-text">برای استفاده از نسخه وب، از ربات تلگرام قسطم وارد شوید و دستور <strong>/link</strong> را بفرستید.</div>
-      <ol class="steps">
-        <li>ربات <strong>@ghestmbot</strong> را در تلگرام باز کنید.</li>
-        <li>دستور <strong>/link</strong> را ارسال کنید.</li>
-        <li>روی لینک دریافتی بزنید تا وارد شوید.</li>
-      </ol>
-      <div class="auth-actions">
-        <a class="btn btn-primary btn-block" href="https://t.me/ghestmbot" target="_blank" rel="noopener">${icon('external')} باز کردن ربات در تلگرام</a>
-        <button type="button" class="btn btn-ghost btn-block" data-action="retry-boot">تلاش دوباره</button>
+function isThemeId(value: string | undefined): value is ThemeId {
+  return value !== undefined && (THEME_IDS as string[]).includes(value);
+}
+
+function isColorMode(value: string | undefined): value is ColorMode {
+  return value !== undefined && (MODE_IDS as string[]).includes(value);
+}
+
+function isPlanType(value: string): value is PlanType {
+  return (PLAN_TYPES as string[]).includes(value);
+}
+
+// ---------------------------------------------------------------------------
+// Boot / screens
+// ---------------------------------------------------------------------------
+
+async function bootstrap(): Promise<void> {
+  setState({
+    screen: 'loading',
+    screenError: '',
+    user: null,
+    plans: [],
+    installments: [],
+    tab: 'dashboard',
+    plansFilter: 'active',
+    expandedPlanId: null,
+    editingInstallmentId: null,
+    sheet: null,
+    newPlanType: 'installment',
+    locked: false,
+    busy: false,
+    toast: null,
+  });
+
+  try {
+    const me = await api.me();
+    applyTheme(me.user.theme, me.user.color_mode);
+    setState({ user: me.user, locked: me.user.pin_enabled });
+    const data = await api.plans();
+    setState({ screen: 'app', plans: data.plans, installments: data.installments });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      setState({ screen: 'login', user: null, locked: false, plans: [], installments: [] });
+      return;
+    }
+    setState({ screen: 'error', screenError: errorMessage(err) });
+  }
+}
+
+function bootView(): string {
+  return `
+    <div class="boot-screen">
+      <div class="boot-mark">قسطم</div>
+      <div class="boot-spinner" aria-hidden="true"></div>
+    </div>`;
+}
+
+function loginView(): string {
+  return `
+    <div class="centered">
+      <div class="auth-card">
+        <div class="auth-mark">ق</div>
+        <h1 class="auth-title">ورود به قسطم</h1>
+        <p class="auth-text">برای دیدن طرح‌ها و اقساط خود، از ربات تلگرام وارد شوید.</p>
+        <ol class="steps">
+          <li>ربات <strong>@ghestmbot</strong> را در تلگرام باز کنید.</li>
+          <li>دستور <code>/start</code> یا <code>/link</code> را بفرستید.</li>
+          <li>دکمه «باز کردن قسطم» را بزنید تا مینی‌اپ باز شود.</li>
+        </ol>
+        <p class="auth-text" style="font-size:11.5px">
+          اگر قبلاً وارد شده بودید، ممکن است نشست شما منقضی شده باشد؛ مینی‌اپ را دوباره از ربات باز کنید.
+        </p>
+        <div class="auth-actions">
+          <a class="btn btn-primary" href="https://t.me/ghestmbot" target="_blank" rel="noopener noreferrer">
+            ${icon('external')} باز کردن ربات در تلگرام
+          </a>
+          <button type="button" class="btn btn-ghost" data-action="retry-boot">
+            ${icon('refresh')} تلاش دوباره
+          </button>
+        </div>
       </div>
-    </div>
-  </div>`;
+    </div>`;
 }
 
-function errorHtml(): string {
-  return `<div class="centered">
-    <div class="auth-card">
-      <div class="auth-mark">${icon('alert')}</div>
-      <div class="auth-title">مشکلی پیش آمد</div>
-      <div class="auth-text">${esc(state.screenError || 'ارتباط با سرور برقرار نشد.')}</div>
-      <div class="auth-actions">
-        <button type="button" class="btn btn-primary btn-block" data-action="retry-boot">${icon('refresh')} تلاش دوباره</button>
+function errorView(): string {
+  return `
+    <div class="centered">
+      <div class="auth-card">
+        <div class="auth-mark">ق</div>
+        <h1 class="auth-title">مشکلی پیش آمد</h1>
+        <p class="auth-text">${esc(state.screenError || 'ارتباط با سرور برقرار نشد.')}</p>
+        <div class="auth-actions">
+          <button type="button" class="btn btn-primary" data-action="retry-boot">
+            ${icon('refresh')} تلاش دوباره
+          </button>
+        </div>
       </div>
-    </div>
-  </div>`;
+    </div>`;
 }
 
-function lockHtml(): string {
-  return `<div class="lock-screen">
-    <form class="lock-card" data-form="unlock" novalidate>
-      <div class="lock-icon">${icon('lock')}</div>
-      <div class="lock-title">برنامه قفل است</div>
-      <div class="lock-text">${lockError ? esc(lockError) : 'برای مشاهده اقساط، PIN خود را وارد کنید.'}</div>
-      <input class="pin-input mono" name="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="رمز" required />
-      <p class="error-text${lockError ? '' : ' hidden'}" data-error style="margin-top:8px">${esc(lockError)}</p>
-      <button type="submit" class="btn btn-primary btn-block" style="margin-top:14px">باز کردن قفل</button>
-    </form>
-  </div>`;
+function lockView(): string {
+  return `
+    <div class="lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+      <form class="lock-card" data-form="lock" novalidate>
+        <div class="lock-icon">${icon('lock')}</div>
+        <h1 class="lock-title" id="lock-title">قسطم قفل است</h1>
+        <p class="lock-text">برای دیدن اطلاعات، رمز ۴ تا ۸ رقمی خود را وارد کنید.</p>
+        <input
+          class="pin-input"
+          name="pin"
+          type="password"
+          inputmode="numeric"
+          autocomplete="off"
+          dir="ltr"
+          aria-label="رمز قفل"
+          placeholder="••••"
+        />
+        <p class="error-text hidden" data-error role="alert" style="margin-top:8px"></p>
+        <button type="submit" class="btn btn-primary btn-block" style="margin-top:14px">
+          ${icon('lock')} باز کردن قفل
+        </button>
+        <p class="tiny" style="margin-top:12px">این قفل حریم خصوصی فقط روی همین دستگاه فعال است.</p>
+      </form>
+    </div>`;
 }
 
-function tabButton(id: 'dashboard' | 'plans' | 'settings', label: string, iconName: IconName): string {
-  const active = state.tab === id;
-  return `<button type="button" class="tab${active ? ' is-active' : ''}" data-action="tab" data-tab="${id}" aria-current="${
-    active ? 'page' : 'false'
-  }">${icon(iconName)}<span>${label}</span></button>`;
-}
+// ---------------------------------------------------------------------------
+// App shell
+// ---------------------------------------------------------------------------
 
-function appShellHtml(): string {
-  const user = state.user;
-  if (!user) return loginHtml();
+function topbarView(): string {
   const blurred = isBlurred();
-  return `<div class="shell">
+  const name = state.user?.name?.trim() || 'دوست عزیز';
+  const blurLabel = blurred ? 'نمایش مبالغ' : 'پنهان‌کردن مبالغ';
+  return `
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand">
           <div class="brand-mark">ق</div>
           <div class="brand-text">
             <div class="brand-title">قسطم</div>
-            <div class="brand-sub">${esc(user.name || 'مدیریت اقساط')}</div>
+            <div class="brand-sub">سلام، ${esc(name)}</div>
           </div>
         </div>
         <div class="topbar-actions">
           <button
             type="button"
-            class="icon-btn ${blurred ? 'icon-btn--plain' : ''}"
+            class="icon-btn${blurred ? ' is-on' : ''}"
             data-action="toggle-blur"
             aria-pressed="${blurred ? 'true' : 'false'}"
-            aria-label="${blurred ? 'نمایش مبالغ' : 'مخفی کردن مبالغ'}"
-            title="${blurred ? 'نمایش مبالغ' : 'مخفی کردن مبالغ (Quick Blur)'}"
+            aria-label="${blurLabel}"
+            title="${blurLabel}"
           >${icon(blurred ? 'eyeOff' : 'eye')}</button>
           ${
-            user.pin_enabled
-              ? `<button type="button" class="icon-btn icon-btn--plain" data-action="lock-now" aria-label="قفل کردن برنامه" title="قفل کردن برنامه">${icon('lock')}</button>`
+            state.user?.pin_enabled
+              ? `<button
+                  type="button"
+                  class="icon-btn"
+                  data-action="lock"
+                  aria-label="قفل کردن برنامه"
+                  title="قفل کردن برنامه"
+                >${icon('lock')}</button>`
               : ''
           }
         </div>
       </div>
-    </header>
-    ${state.tab === 'dashboard' ? dashboardView() : state.tab === 'plans' ? plansView() : settingsView()}
-    <nav class="tabbar" aria-label="ناوبری اصلی">
-      <div class="tabbar-inner">
-        ${tabButton('dashboard', 'خانه', 'home')}
-        ${tabButton('plans', 'اقساط', 'list')}
-        ${tabButton('settings', 'تنظیمات', 'settings')}
-      </div>
-    </nav>
-  </div>
-  ${planSheetHtml()}
-  ${toastHtml()}`;
+    </header>`;
 }
 
-function draw(): void {
+function tabbarView(): string {
+  return `
+    <nav class="tabbar" aria-label="ناوبری اصلی">
+      <div class="tabbar-inner">
+        ${TABS.map(
+          (tab) => `
+            <button
+              type="button"
+              class="tab${state.tab === tab.id ? ' is-active' : ''}"
+              data-action="tab"
+              data-tab="${tab.id}"
+              aria-current="${state.tab === tab.id ? 'page' : 'false'}"
+            >
+              ${icon(tab.icon)}
+              <span>${tab.label}</span>
+            </button>`,
+        ).join('')}
+      </div>
+    </nav>`;
+}
+
+function toastView(): string {
+  if (!state.toast) return '';
+  const isError = state.toast.kind === 'error';
+  return `
+    <div class="toast-wrap" aria-live="polite">
+      <div class="toast${isError ? ' is-error' : ''}" role="status">
+        ${icon(isError ? 'alert' : 'check')}
+        <span>${esc(state.toast.text)}</span>
+      </div>
+    </div>`;
+}
+
+function appView(): string {
+  const content =
+    state.tab === 'dashboard' ? dashboardView() : state.tab === 'plans' ? plansView() : settingsView();
+  return `
+    <div class="shell">
+      ${topbarView()}
+      ${state.busy ? '<div class="busy-line" aria-hidden="true"></div>' : ''}
+      ${content}
+      ${tabbarView()}
+      ${planSheetView()}
+      ${toastView()}
+    </div>`;
+}
+
+function renderApp(): void {
+  const root = document.getElementById('app');
   if (!root) return;
+
   if (state.screen === 'loading') {
-    root.innerHTML = loadingHtml();
+    root.innerHTML = bootView();
     return;
   }
   if (state.screen === 'login') {
-    root.innerHTML = loginHtml();
+    root.innerHTML = loginView();
     return;
   }
   if (state.screen === 'error') {
-    root.innerHTML = errorHtml();
+    root.innerHTML = errorView();
     return;
   }
-  if (state.user && state.locked && state.user.pin_enabled) {
-    root.innerHTML = lockHtml();
+  if (state.locked && state.user?.pin_enabled) {
+    root.innerHTML = lockView();
     const input = root.querySelector<HTMLInputElement>('.pin-input');
-    input?.focus();
+    if (input && document.activeElement !== input) input.focus();
     return;
   }
-  root.innerHTML = appShellHtml();
+  root.innerHTML = appView();
 }
 
-function applyThemeFromUser(): void {
-  if (!state.user) return;
-  applyTheme(state.user.theme, state.user.color_mode);
+// ---------------------------------------------------------------------------
+// PIN re-lock on focus / visibility change
+// ---------------------------------------------------------------------------
+
+let filePickerOpen = false;
+let suppressLockUntil = 0;
+
+function lockIfNeeded(): void {
+  if (filePickerOpen) {
+    filePickerOpen = false;
+    suppressLockUntil = Date.now() + 800;
+    return;
+  }
+  if (Date.now() < suppressLockUntil) return;
+  if (state.screen !== 'app' || !state.user?.pin_enabled || state.locked) return;
+  setState({ locked: true, sheet: null, editingInstallmentId: null });
 }
 
-function handleError(err: unknown): void {
-  const message = err instanceof Error && err.message ? err.message : 'خطای ناشناخته';
-  haptic('error');
-  toast(message, 'error');
-}
-
-function applyPayload(payload: { plans: typeof state.plans; installments: typeof state.installments }): void {
-  setState({ plans: payload.plans, installments: payload.installments });
-}
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
 async function copyText(text: string): Promise<boolean> {
+  if (!text) return false;
   try {
-    if (navigator.clipboard && window.isSecureContext) {
+    if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
       return true;
     }
   } catch {
-    /* fall back below */
+    /* fall through to the legacy path */
   }
   try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
     const ok = document.execCommand('copy');
-    ta.remove();
+    area.remove();
     return ok;
   } catch {
     return false;
   }
 }
 
-async function boot(): Promise<void> {
-  lockError = '';
-  setState({ screen: 'loading', screenError: '' });
+function setFormBusy(form: HTMLFormElement, busy: boolean): void {
+  form.querySelectorAll<HTMLButtonElement>('button[type="submit"]').forEach((button) => {
+    button.disabled = busy;
+    button.setAttribute('aria-busy', busy ? 'true' : 'false');
+  });
+}
+
+async function runAction(task: () => Promise<void>): Promise<void> {
+  if (state.busy) return;
+  setState({ busy: true });
   try {
-    const me = await api.me();
-    applyTheme(me.user.theme, me.user.color_mode);
-    const data = await api.plans();
-    setState({
-      user: me.user,
-      plans: data.plans,
-      installments: data.installments,
-      screen: 'app',
-      screenError: '',
-      locked: me.user.pin_enabled,
-    });
+    await task();
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401) {
-      setState({ screen: 'login', screenError: '', user: null, locked: false });
-      return;
-    }
-    setState({
-      screen: 'error',
-      screenError: err instanceof Error ? err.message : 'ارتباط با سرور برقرار نشد.',
-    });
-  }
-}
-
-function closeSheet(): void {
-  setState({ sheet: null });
-}
-
-function readPlanType(form: HTMLFormElement): 'installment' | 'check' | 'single' {
-  const value = fieldValue(form, 'plan_type');
-  return value === 'check' || value === 'single' ? value : 'installment';
-}
-
-function readScopedField(form: HTMLFormElement, block: string, name: string): string {
-  const el = form.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-    `[data-type-block="${block}"] [name="${name}"]`,
-  );
-  return el ? el.value.trim() : '';
-}
-
-async function handlePlanCreate(form: HTMLFormElement): Promise<void> {
-  const title = fieldValue(form, 'title');
-  if (!title) {
-    setError(form, 'عنوان طرح الزامی است.');
-    return;
-  }
-  const planType = readPlanType(form);
-  const provider = fieldValue(form, 'provider') || 'other';
-  const firstDue = readJalaliField(form, 'first_due_date') || todayIso();
-  const amount = parseAmount(fieldValue(form, 'default_amount'));
-  if (amount === null) {
-    setError(form, 'مبلغ معتبر وارد کنید.');
-    return;
-  }
-  const input: CreatePlanInput = {
-    title,
-    provider,
-    plan_type: planType,
-    first_due_date: firstDue,
-    default_amount: amount,
-    note: fieldValue(form, 'note'),
-    payment_info: fieldValue(form, 'payment_info'),
-  };
-
-  if (planType === 'installment') {
-    const count = parseCount(fieldValue(form, 'installment_count'));
-    if (count === null || count < 1 || count > 120) {
-      setError(form, 'تعداد اقساط باید بین ۱ تا ۱۲۰ باشد.');
-      return;
-    }
-    const paidCount = parseCount(fieldValue(form, 'paid_count'), 0);
-    if (paidCount === null || paidCount < 0 || paidCount >= count) {
-      setError(form, 'تعداد پرداخت‌شده باید بین ۰ و کمتر از تعداد کل باشد.');
-      return;
-    }
-    const interval = parseCount(fieldValue(form, 'interval_months'), 1);
-    if (interval === null || interval < 1 || interval > 12) {
-      setError(form, 'فاصله اقساط باید بین ۱ تا ۱۲ ماه باشد.');
-      return;
-    }
-    input.installment_count = count;
-    input.paid_count = paidCount;
-    input.interval_months = interval;
-  } else if (planType === 'check') {
-    input.sayadi_id = readScopedField(form, 'check', 'sayadi_id');
-    input.recipient_name = readScopedField(form, 'check', 'recipient_name');
-  } else {
-    input.recipient_name = readScopedField(form, 'single', 'recipient_name');
-  }
-
-  try {
-    setError(form, '');
-    const res = await api.createPlan(input);
-    applyPayload(res);
-    haptic('success');
-    setState({ sheet: null });
-    toast('طرح با موفقیت ثبت شد ✓');
-  } catch (err) {
-    setError(form, err instanceof Error ? err.message : 'خطا در ثبت طرح.');
     if (err instanceof ApiError && err.status === 401) return;
     haptic('error');
+    toast(errorMessage(err), 'error');
+  } finally {
+    setState({ busy: false });
   }
 }
 
-async function handlePlanEdit(form: HTMLFormElement): Promise<void> {
-  const id = Number(form.dataset.id);
-  const title = fieldValue(form, 'title');
-  if (!title) {
-    setError(form, 'عنوان طرح الزامی است.');
-    return;
-  }
-  const planType = readPlanType(form);
-  const input: UpdatePlanInput = {
-    title,
-    provider: fieldValue(form, 'provider') || 'other',
-    plan_type: planType,
-    note: fieldValue(form, 'note'),
-    sayadi_id: fieldValue(form, 'sayadi_id'),
-    recipient_name: fieldValue(form, 'recipient_name'),
-    payment_info: fieldValue(form, 'payment_info'),
-  };
-  try {
-    setError(form, '');
-    const res = await api.updatePlan(id, input);
-    applyPayload(res);
-    haptic('success');
-    setState({ sheet: null });
-    toast('تغییرات ذخیره شد ✓');
-  } catch (err) {
-    setError(form, err instanceof Error ? err.message : 'خطا در ذخیره تغییرات.');
-    if (err instanceof ApiError && err.status === 401) return;
-    haptic('error');
-  }
-}
+// ---------------------------------------------------------------------------
+// Theme / mode
+// ---------------------------------------------------------------------------
 
-async function handleInstallmentEdit(form: HTMLFormElement): Promise<void> {
-  const id = Number(form.dataset.id);
-  const amount = parseAmount(fieldValue(form, 'amount'));
-  if (amount === null) {
-    setError(form, 'مبلغ باید بیشتر از صفر باشد.');
-    return;
-  }
-  const dueDate = readJalaliField(form, 'due_date');
-  if (!dueDate) {
-    setError(form, 'سررسید معتبر انتخاب کنید.');
-    return;
-  }
+async function changeTheme(next: ThemeId): Promise<void> {
+  const user = state.user;
+  if (!user || user.theme === next) return;
+  const previous = user.theme;
+  applyTheme(next, user.color_mode);
+  setState({ user: { ...user, theme: next } });
   try {
-    setError(form, '');
-    const res = await api.updateInstallment(id, {
-      amount,
-      due_date: dueDate,
-      receipt_note: fieldValue(form, 'receipt_note'),
-    });
-    applyPayload(res);
-    haptic('success');
-    setState({ editingInstallmentId: null });
-    toast('قسط به‌روزرسانی شد ✓');
-  } catch (err) {
-    setError(form, err instanceof Error ? err.message : 'خطا در ویرایش قسط.');
-    if (err instanceof ApiError && err.status === 401) return;
-    haptic('error');
-  }
-}
-
-async function handleSettingsProfile(form: HTMLFormElement): Promise<void> {
-  const name = fieldValue(form, 'name');
-  const incomeRaw = fieldValue(form, 'monthly_income');
-  let income: number | null = null;
-  if (incomeRaw !== '') {
-    income = parseAmount(incomeRaw);
-    if (income === null) {
-      setError(form, 'درآمد ماهانه معتبر نیست.');
-      return;
-    }
-  }
-  const remindDays = parseRemindDays(fieldValue(form, 'remind_days'));
-  if (remindDays === null) {
-    setError(form, 'روزهای یادآوری باید اعداد بین ۰ تا ۳۰ باشند.');
-    return;
-  }
-  const remindHour = parseCount(fieldValue(form, 'remind_hour'), 9) ?? 9;
-  const input: UpdateSettingsInput = {
-    monthly_income: income,
-    remind_days: remindDays,
-    remind_hour: remindHour,
-  };
-  if (name) input.name = name;
-  try {
-    setError(form, '');
-    const res = await api.updateSettings(input);
-    haptic('success');
+    const res = await api.updateSettings({ theme: next });
     setState({ user: res.user });
-    toast('تنظیمات ذخیره شد ✓');
-  } catch (err) {
-    setError(form, err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات.');
-    if (err instanceof ApiError && err.status === 401) return;
-    haptic('error');
-  }
-}
-
-async function handlePinSet(form: HTMLFormElement): Promise<void> {
-  const pin = fieldValue(form, 'pin');
-  try {
-    setError(form, '');
-    const res = await api.setPin(pin);
     haptic('success');
-    if (state.user) state.user = { ...state.user, pin_enabled: res.pin_enabled };
-    render();
-    toast('قفل PIN فعال شد ✓');
   } catch (err) {
-    setError(form, err instanceof Error ? err.message : 'خطا در تعیین PIN.');
     if (err instanceof ApiError && err.status === 401) return;
+    applyTheme(previous, user.color_mode);
+    setState({ user });
     haptic('error');
+    toast(errorMessage(err), 'error');
   }
 }
 
-async function handlePinChange(form: HTMLFormElement): Promise<void> {
-  const current = fieldValue(form, 'current_pin');
-  const pin = fieldValue(form, 'pin');
+async function changeMode(next: ColorMode): Promise<void> {
+  const user = state.user;
+  if (!user || user.color_mode === next) return;
+  const previous = user.color_mode;
+  applyTheme(user.theme, next);
+  setState({ user: { ...user, color_mode: next } });
   try {
-    setError(form, '');
-    const res = await api.setPin(pin, current);
+    const res = await api.updateSettings({ color_mode: next });
+    setState({ user: res.user });
     haptic('success');
-    if (state.user) state.user = { ...state.user, pin_enabled: res.pin_enabled };
-    render();
-    toast('رمز تغییر کرد ✓');
   } catch (err) {
-    setError(form, err instanceof Error ? err.message : 'خطا در تغییر PIN.');
     if (err instanceof ApiError && err.status === 401) return;
+    applyTheme(user.theme, previous);
+    setState({ user });
     haptic('error');
+    toast(errorMessage(err), 'error');
   }
 }
 
-async function handlePinRemove(form: HTMLFormElement): Promise<void> {
-  const current = fieldValue(form, 'current_pin');
-  try {
-    setError(form, '');
-    const res = await api.removePin(current);
-    haptic('success');
-    if (state.user) state.user = { ...state.user, pin_enabled: res.pin_enabled };
-    setState({ user: state.user ? { ...state.user } : null, locked: false });
-    toast('قفل PIN حذف شد ✓');
-  } catch (err) {
-    setError(form, err instanceof Error ? err.message : 'خطا در حذف PIN.');
-    if (err instanceof ApiError && err.status === 401) return;
-    haptic('error');
-  }
+// ---------------------------------------------------------------------------
+// Provider template autofill (create sheet only)
+// ---------------------------------------------------------------------------
+
+function numericValue(raw: string): string {
+  return toEnglishDigits(raw).replace(/[,\s٬،]/g, '');
 }
 
-async function handleUnlock(form: HTMLFormElement): Promise<void> {
-  const pin = fieldValue(form, 'pin');
-  if (!pin) {
-    lockError = 'رمز را وارد کنید.';
-    render();
+function applyProviderTemplate(select: HTMLSelectElement, form: HTMLFormElement): void {
+  if (select.dataset.edit === 'true') return;
+  const option = select.selectedOptions[0];
+  if (!option) return;
+  const previousId = select.dataset.prev ?? '';
+  const previous = Array.from(select.options).find((item) => item.value === previousId);
+
+  const fillText = (name: string, previousValue: string, nextValue: string): void => {
+    const input = form.querySelector<HTMLInputElement>(`[name="${name}"]`);
+    if (!input) return;
+    const current = input.value.trim();
+    if (current === '' || current === previousValue) input.value = nextValue;
+  };
+  const fillNumber = (name: string, previousValue: string, nextValue: string): void => {
+    const input = form.querySelector<HTMLInputElement>(`[name="${name}"]`);
+    if (!input) return;
+    const current = input.value.trim();
+    if (current === '' || numericValue(current) === previousValue) input.value = faNum(Number(nextValue));
+  };
+  const fillValue = (name: string, previousValue: string, nextValue: string): void => {
+    const input = form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`);
+    if (!input) return;
+    if (input.value === previousValue) input.value = nextValue;
+  };
+
+  if (previous) {
+    fillText('title', previous.dataset.title ?? '', option.dataset.title ?? '');
+    fillNumber('default_amount', previous.dataset.amount ?? '', option.dataset.amount ?? '');
+    fillNumber('installment_count', previous.dataset.count ?? '', option.dataset.count ?? '');
+    fillValue('interval_months', previous.dataset.interval ?? '1', option.dataset.interval ?? '1');
+  } else {
+    fillText('title', '', option.dataset.title ?? '');
+    fillNumber('default_amount', '', option.dataset.amount ?? '');
+    fillNumber('installment_count', '', option.dataset.count ?? '');
+    fillValue('interval_months', '', option.dataset.interval ?? '1');
+  }
+  select.dataset.prev = select.value;
+}
+
+// ---------------------------------------------------------------------------
+// Clicks
+// ---------------------------------------------------------------------------
+
+async function handleClick(event: MouseEvent): Promise<void> {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+
+  if (target.classList.contains('sheet-backdrop')) {
+    setState({ sheet: null });
     return;
   }
-  try {
-    const res = await api.verifyPin(pin);
-    if (res.valid) {
-      lockError = '';
-      haptic('success');
-      setState({ locked: false });
-    } else {
-      lockError = 'رمز اشتباه است. دوباره تلاش کنید.';
-      haptic('error');
-      render();
+
+  const button = target.closest<HTMLElement>('[data-action]');
+  if (!button || button.hasAttribute('disabled')) return;
+  const action = button.dataset.action;
+
+  switch (action) {
+    case 'tab': {
+      const tab = button.dataset.tab;
+      if (tab !== 'dashboard' && tab !== 'plans' && tab !== 'settings') return;
+      haptic('tap');
+      setState({ tab, sheet: null, editingInstallmentId: null });
+      return;
     }
-  } catch (err) {
-    lockError = err instanceof Error ? err.message : 'خطا در بررسی رمز.';
-    haptic('error');
-    render();
+
+    case 'toggle-blur': {
+      const next = !isBlurred();
+      setBlurred(next);
+      render();
+      haptic('tap');
+      toast(next ? 'مبالغ پنهان شد' : 'مبالغ نمایش داده می‌شود');
+      return;
+    }
+
+    case 'lock': {
+      haptic('tap');
+      setState({ locked: true, sheet: null, editingInstallmentId: null });
+      return;
+    }
+
+    case 'retry-boot': {
+      void bootstrap();
+      return;
+    }
+
+    case 'filter-plans': {
+      const filter = button.dataset.filter;
+      if (filter !== 'active' && filter !== 'archived') return;
+      setState({ plansFilter: filter, expandedPlanId: null, editingInstallmentId: null });
+      return;
+    }
+
+    case 'open-create': {
+      haptic('tap');
+      setState({ sheet: { kind: 'create' }, newPlanType: 'installment', editingInstallmentId: null });
+      return;
+    }
+
+    case 'open-edit': {
+      const id = Number(button.dataset.id);
+      if (!Number.isFinite(id) || !planById(id)) return;
+      haptic('tap');
+      setState({ sheet: { kind: 'edit', planId: id }, editingInstallmentId: null });
+      return;
+    }
+
+    case 'close-sheet': {
+      setState({ sheet: null });
+      return;
+    }
+
+    case 'toggle-plan': {
+      const id = Number(button.dataset.id);
+      if (!Number.isFinite(id)) return;
+      setState({
+        expandedPlanId: state.expandedPlanId === id ? null : id,
+        editingInstallmentId: null,
+      });
+      return;
+    }
+
+    case 'edit-inst': {
+      const id = Number(button.dataset.id);
+      if (!Number.isFinite(id)) return;
+      setState({
+        editingInstallmentId: state.editingInstallmentId === id ? null : id,
+      });
+      return;
+    }
+
+    case 'close-inst-edit': {
+      setState({ editingInstallmentId: null });
+      return;
+    }
+
+    case 'toggle-paid': {
+      const id = Number(button.dataset.id);
+      const item = state.installments.find((entry) => entry.id === id);
+      if (!item) return;
+      const nextPaid = item.paid_at === null;
+      await runAction(async () => {
+        const res = await api.updateInstallment(id, { paid: nextPaid });
+        setState({ plans: res.plans, installments: res.installments });
+        if (nextPaid && res.planCompleted) {
+          haptic('success');
+          toast(`تبریک! همه اقساط طرح «${res.completedPlanTitle || item.plan_title}» پرداخت شد.`);
+        } else {
+          haptic('success');
+          toast(nextPaid ? 'پرداخت ثبت شد' : 'به پرداخت‌نشده برگردانده شد');
+        }
+      });
+      return;
+    }
+
+    case 'archive-plan': {
+      const id = Number(button.dataset.id);
+      const plan = planById(id);
+      if (!plan) return;
+      const nextArchived = !plan.archived;
+      await runAction(async () => {
+        const res = await api.updatePlan(id, { archived: nextArchived });
+        setState({
+          plans: res.plans,
+          installments: res.installments,
+          expandedPlanId: nextArchived && state.expandedPlanId === id ? null : state.expandedPlanId,
+          editingInstallmentId: nextArchived ? null : state.editingInstallmentId,
+        });
+        haptic('success');
+        toast(nextArchived ? 'طرح بایگانی شد' : 'طرح به حالت جاری برگشت');
+      });
+      return;
+    }
+
+    case 'delete-plan': {
+      const id = Number(button.dataset.id);
+      const plan = planById(id);
+      if (!plan) return;
+      const confirmed = window.confirm(
+        `طرح «${plan.title}» و همه اقساط آن برای همیشه حذف شود؟ این کار قابل بازگشت نیست.`,
+      );
+      if (!confirmed) return;
+      await runAction(async () => {
+        const res = await api.deletePlan(id);
+        setState({
+          plans: res.plans,
+          installments: res.installments,
+          expandedPlanId: state.expandedPlanId === id ? null : state.expandedPlanId,
+          editingInstallmentId: null,
+          sheet: state.sheet?.kind === 'edit' && state.sheet.planId === id ? null : state.sheet,
+        });
+        haptic('success');
+        toast('طرح حذف شد');
+      });
+      return;
+    }
+
+    case 'copy': {
+      const rawCopy = button.dataset.copy ?? '';
+      let text = rawCopy;
+      if (button.dataset.copyEncoded === 'true') {
+        try {
+          text = decodeURIComponent(rawCopy);
+        } catch {
+          text = rawCopy;
+        }
+      }
+      const ok = await copyText(text);
+      if (ok) {
+        haptic('success');
+        toast('متن کپی شد');
+      } else {
+        haptic('error');
+        toast('کپی انجام نشد؛ متن را دستی کپی کنید.', 'error');
+      }
+      return;
+    }
+
+    case 'set-theme': {
+      if (isThemeId(button.dataset.theme)) await changeTheme(button.dataset.theme);
+      return;
+    }
+
+    case 'set-mode': {
+      if (isColorMode(button.dataset.mode)) await changeMode(button.dataset.mode);
+      return;
+    }
+
+    case 'toggle-setting': {
+      const field = button.dataset.field;
+      const user = state.user;
+      if (!user || (field !== 'weekly_summary' && field !== 'overdue_reminder')) return;
+      const next = !user[field];
+      const payload: UpdateSettingsInput =
+        field === 'weekly_summary' ? { weekly_summary: next } : { overdue_reminder: next };
+      await runAction(async () => {
+        const res = await api.updateSettings(payload);
+        setState({ user: res.user });
+        haptic('success');
+        const label = field === 'weekly_summary' ? 'خلاصه هفتگی' : 'یادآوری سررسید گذشته';
+        toast(`${label} ${next ? 'فعال شد' : 'غیرفعال شد'}`);
+      });
+      return;
+    }
+
+    case 'regenerate-ics': {
+      const user = state.user;
+      if (!user) return;
+      await runAction(async () => {
+        const res = await api.regenerateIcs();
+        setState({ user: { ...user, ics_token: res.ics_token } });
+        haptic('success');
+        toast('لینک فید تقویم دوباره ساخته شد');
+      });
+      return;
+    }
+
+    case 'regenerate-login': {
+      const user = state.user;
+      if (!user) return;
+      await runAction(async () => {
+        const res = await api.regenerateLoginLink();
+        setState({ user: { ...user, login_token: res.login_token } });
+        haptic('success');
+        toast('لینک ورود دائمی دوباره ساخته شد');
+      });
+      return;
+    }
+
+    case 'export-backup': {
+      await runAction(async () => {
+        const data = await api.exportBackup();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `ghestam-backup-${todayIso()}.json`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        haptic('success');
+        toast('فایل پشتیبان دانلود شد');
+      });
+      return;
+    }
+
+    case 'import-backup': {
+      if (state.busy) return;
+      const input = document.getElementById('backup-file') as HTMLInputElement | null;
+      if (!input) return;
+      filePickerOpen = true;
+      suppressLockUntil = Date.now() + 1500;
+      input.value = '';
+      input.click();
+      window.setTimeout(() => {
+        filePickerOpen = false;
+      }, 60_000);
+      return;
+    }
+
+    default:
+      return;
   }
 }
 
-async function handleImportBackup(input: HTMLInputElement): Promise<void> {
+// ---------------------------------------------------------------------------
+// Change events
+// ---------------------------------------------------------------------------
+
+async function handleBackupFile(input: HTMLInputElement): Promise<void> {
+  filePickerOpen = false;
+  suppressLockUntil = Date.now() + 600;
   const file = input.files?.[0];
-  if (!file) return;
   try {
-    const text = await file.text();
-    const parsed: unknown = JSON.parse(text);
-    const res = await api.importBackup(parsed);
-    applyPayload(res);
-    haptic('success');
-    toast(`${faNum(res.importedCount)} طرح از بکاپ اضافه شد ✓`);
+    if (!file) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text()) as unknown;
+    } catch {
+      haptic('error');
+      toast('فایل انتخاب‌شده یک JSON معتبر نیست.', 'error');
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      haptic('error');
+      toast('ساختار فایل پشتیبان معتبر نیست.', 'error');
+      return;
+    }
+    await runAction(async () => {
+      const res = await api.importBackup(parsed);
+      setState({
+        plans: res.plans,
+        installments: res.installments,
+        expandedPlanId: null,
+        editingInstallmentId: null,
+        sheet: null,
+      });
+      haptic('success');
+      toast(`${faNum(res.importedCount)} طرح با موفقیت بازیابی شد.`);
+    });
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401) return;
-    toast(
-      err instanceof ApiError
-        ? err.message
-        : 'فایل بکاپ معتبر نیست. لطفاً یک فایل JSON سالم انتخاب کنید.',
-      'error',
-    );
-    haptic('error');
+    if (!(err instanceof ApiError && err.status === 401)) {
+      haptic('error');
+      toast(errorMessage(err), 'error');
+    }
   } finally {
     input.value = '';
   }
 }
 
-function bindEvents(): void {
-  document.addEventListener('click', (event) => {
-    const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-action]');
-    if (!target) return;
-    const action = target.dataset.action ?? '';
+function handleChange(event: Event): void {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
 
-    switch (action) {
-      case 'retry-boot':
-        haptic('tap');
-        void boot();
-        break;
-      case 'toggle-blur': {
-        setBlurred(!isBlurred());
-        haptic('tap');
-        render();
-        break;
+  if (target instanceof HTMLInputElement && target.id === 'backup-file') {
+    void handleBackupFile(target);
+    return;
+  }
+
+  if (target.matches('[data-plan-type-select]')) {
+    const form = target.closest('form');
+    if (form) applyPlanTypeVisibility(form);
+    return;
+  }
+
+  if (target instanceof HTMLSelectElement && target.matches('[data-provider-select]')) {
+    const form = target.closest('form');
+    if (form) applyProviderTemplate(target, form);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Form submissions
+// ---------------------------------------------------------------------------
+
+async function handleLockSubmit(form: HTMLFormElement): Promise<void> {
+  const input = form.querySelector<HTMLInputElement>('[name="pin"]');
+  const pin = normalizeDigits(input?.value ?? '');
+  setError(form, '');
+  if (!/^\d{4,8}$/.test(pin)) {
+    haptic('error');
+    setError(form, 'رمز باید بین ۴ تا ۸ رقم باشد.');
+    input?.focus();
+    return;
+  }
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const res = await api.verifyPin(pin);
+    if (res.valid) {
+      haptic('success');
+      setState({ locked: false });
+    } else {
+      haptic('error');
+      setError(form, 'رمز اشتباه است. دوباره تلاش کنید.');
+      if (input) {
+        input.value = '';
+        input.focus();
       }
-      case 'lock-now':
-        lockError = '';
-        haptic('tap');
-        setState({ locked: true });
-        break;
-      case 'tab': {
-        const tab = target.dataset.tab as typeof state.tab;
-        if (tab && tab !== state.tab) {
-          haptic('tap');
-          setState({ tab, sheet: null, editingInstallmentId: null });
-          window.scrollTo({ top: 0 });
-        }
-        break;
-      }
-      case 'filter-plans':
-        setState({ plansFilter: target.dataset.filter === 'archived' ? 'archived' : 'active' });
-        break;
-      case 'toggle-plan': {
-        const id = Number(target.dataset.id);
-        setState({ expandedPlanId: state.expandedPlanId === id ? null : id, editingInstallmentId: null });
-        break;
-      }
-      case 'edit-inst': {
-        const id = Number(target.dataset.id);
-        setState({ editingInstallmentId: state.editingInstallmentId === id ? null : id });
-        break;
-      }
-      case 'close-inst-edit':
-        setState({ editingInstallmentId: null });
-        break;
-      case 'open-create':
-        haptic('tap');
-        setState({ sheet: { kind: 'create' }, newPlanType: 'installment', editingInstallmentId: null });
-        break;
-      case 'open-edit': {
-        const id = Number(target.dataset.id);
-        haptic('tap');
-        setState({ sheet: { kind: 'edit', planId: id }, editingInstallmentId: null });
-        break;
-      }
-      case 'close-sheet':
-        closeSheet();
-        break;
-      case 'sheet-backdrop':
-        if (event.target === target) closeSheet();
-        break;
-      case 'copy': {
-        const text = target.dataset.copy ?? '';
-        void copyText(text).then((ok) => {
-          haptic(ok ? 'success' : 'error');
-          toast(ok ? 'کپی شد ✓' : 'کپی ناموفق بود.', ok ? 'ok' : 'error');
-        });
-        break;
-      }
-      case 'toggle-paid': {
-        const id = Number(target.dataset.id);
-        const item = state.installments.find((i) => i.id === id);
-        if (!item) break;
-        const nextPaid = item.paid_at === null;
-        void api
-          .updateInstallment(id, { paid: nextPaid })
-          .then((res) => {
-            state.plans = res.plans;
-            state.installments = res.installments;
-            if (res.planCompleted && res.completedPlanTitle) {
-              haptic('success');
-              render();
-              toast(`🎉 طرح «${res.completedPlanTitle}» کامل تسویه شد!`);
-            } else {
-              haptic(nextPaid ? 'success' : 'tap');
-              render();
-              if (nextPaid) toast('پرداخت ثبت شد ✓');
-            }
-          })
-          .catch((err) => {
-            if (err instanceof ApiError && err.status === 401) return;
-            handleError(err);
-          });
-        break;
-      }
-      case 'archive-plan': {
-        const id = Number(target.dataset.id);
-        const plan = state.plans.find((p) => p.id === id);
-        if (!plan) break;
-        void api
-          .updatePlan(id, { archived: !plan.archived })
-          .then((res) => {
-            applyPayload(res);
-            haptic('success');
-            toast(plan.archived ? 'طرح از بایگانی خارج شد' : 'طرح به بایگانی منتقل شد');
-          })
-          .catch(handleError);
-        break;
-      }
-      case 'delete-plan': {
-        const id = Number(target.dataset.id);
-        const plan = state.plans.find((p) => p.id === id);
-        if (!plan) break;
-        if (!window.confirm(`طرح «${plan.title}» و همه اقساط آن حذف شود؟ این کار قابل بازگشت نیست.`)) break;
-        void api
-          .deletePlan(id)
-          .then((res) => {
-            applyPayload({ plans: res.plans, installments: res.installments });
-            if (state.expandedPlanId === id) state.expandedPlanId = null;
-            haptic('success');
-            render();
-            toast('طرح حذف شد');
-          })
-          .catch(handleError);
-        break;
-      }
-      case 'toggle-setting': {
-        const key = target.dataset.key as 'weekly_summary' | 'overdue_reminder';
-        const on = target.dataset.on === '1';
-        const input: UpdateSettingsInput = key === 'weekly_summary' ? { weekly_summary: !on } : { overdue_reminder: !on };
-        void api
-          .updateSettings(input)
-          .then((res) => {
-            haptic('tap');
-            setState({ user: res.user });
-          })
-          .catch(handleError);
-        break;
-      }
-      case 'set-theme': {
-        const theme = target.dataset.theme as ThemeId | undefined;
-        if (!theme || !state.user || theme === state.user.theme) break;
-        void api
-          .updateSettings({ theme })
-          .then((res) => {
-            state.user = res.user;
-            applyThemeFromUser();
-            haptic('tap');
-            render();
-          })
-          .catch(handleError);
-        break;
-      }
-      case 'set-mode': {
-        const mode = target.dataset.mode as ColorMode | undefined;
-        if (!mode || !state.user || mode === state.user.color_mode) break;
-        void api
-          .updateSettings({ color_mode: mode })
-          .then((res) => {
-            state.user = res.user;
-            applyThemeFromUser();
-            haptic('tap');
-            render();
-          })
-          .catch(handleError);
-        break;
-      }
-      case 'regen-ics': {
-        if (!window.confirm('لینک جدید تقویم ساخته شود؟ لینک قبلی از کار می‌افتد.')) break;
-        void api
-          .regenerateIcs()
-          .then((res) => {
-            if (state.user) state.user = { ...state.user, ics_token: res.ics_token };
-            haptic('success');
-            render();
-            toast('لینک تقویم جدید ساخته شد ✓');
-          })
-          .catch(handleError);
-        break;
-      }
-      case 'regen-login': {
-        if (!window.confirm('لینک ورود دائمی جدید ساخته شود؟ لینک‌های ورود قبلی باطل می‌شوند.')) break;
-        void api
-          .regenerateLoginLink()
-          .then((res) => {
-            if (state.user) state.user = { ...state.user, login_token: res.login_token };
-            haptic('success');
-            render();
-            toast('لینک ورود جدید ساخته شد ✓');
-          })
-          .catch(handleError);
-        break;
-      }
-      case 'export-backup': {
-        void api
-          .exportBackup()
-          .then((payload) => {
-            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `ghestam-backup-${todayIso()}.json`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            URL.revokeObjectURL(url);
-            haptic('success');
-            toast('فایل بکاپ دانلود شد ✓');
-          })
-          .catch(handleError);
-        break;
-      }
-      case 'logout': {
-        if (!window.confirm('از حساب خارج شوید؟')) break;
-        void api
-          .revoke()
-          .catch(() => undefined)
-          .then(() => fetch('/auth/logout', { method: 'POST' }).catch(() => undefined))
-          .finally(() => {
-            haptic('tap');
-            setState({
-              screen: 'login',
-              user: null,
-              plans: [],
-              installments: [],
-              locked: false,
-              sheet: null,
-              tab: 'dashboard',
-            });
-          });
-        break;
-      }
-      default:
-        break;
     }
-  });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    haptic('error');
+    setError(form, errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
 
-  document.addEventListener('submit', (event) => {
-    const form = event.target as HTMLFormElement | null;
-    const formName = form?.dataset.form;
-    if (!form || !formName) return;
-    event.preventDefault();
-    switch (formName) {
-      case 'unlock':
-        void handleUnlock(form);
-        break;
-      case 'plan-create':
-        void handlePlanCreate(form);
-        break;
-      case 'plan-edit':
-        void handlePlanEdit(form);
-        break;
+async function handlePlanSubmit(form: HTMLFormElement): Promise<void> {
+  const isEdit = Boolean(form.dataset.id);
+  const planId = isEdit ? Number(form.dataset.id) : 0;
+  const fail = (message: string): void => {
+    haptic('error');
+    setError(form, message);
+  };
+
+  setError(form, '');
+  const title = fieldValue(form, 'title');
+  const provider = fieldValue(form, 'provider') || 'other';
+  const typeRaw = fieldValue(form, 'plan_type');
+  const note = fieldValue(form, 'note');
+  const paymentInfo = fieldValue(form, 'payment_info');
+  const sayadiRaw = fieldValue(form, 'sayadi_id');
+  const recipientRaw = fieldValue(form, 'recipient_name');
+
+  if (!title) return fail('عنوان طرح را وارد کنید.');
+  if (title.length > 120) return fail('عنوان طرح نمی‌تواند بیشتر از ۱۲۰ کاراکتر باشد.');
+  if (!isPlanType(typeRaw)) return fail('نوع طرح معتبر نیست.');
+  const type: PlanType = typeRaw;
+  if (note.length > 500) return fail('یادداشت نمی‌تواند بیشتر از ۵۰۰ کاراکتر باشد.');
+  if (paymentInfo.length > 500) return fail('اطلاعات پرداخت نمی‌تواند بیشتر از ۵۰۰ کاراکتر باشد.');
+  const sayadiId = type === 'check' ? sayadiRaw : '';
+  const recipientName = type === 'check' || type === 'single' ? recipientRaw : '';
+  if (sayadiId.length > 32) return fail('شناسه صیادی نمی‌تواند بیشتر از ۳۲ کاراکتر باشد.');
+  if (recipientName.length > 120) return fail('نام در وجه نمی‌تواند بیشتر از ۱۲۰ کاراکتر باشد.');
+
+  const common = {
+    title,
+    provider,
+    plan_type: type,
+    note,
+    sayadi_id: sayadiId,
+    recipient_name: recipientName,
+    payment_info: paymentInfo,
+  };
+
+  if (!isEdit) {
+    const firstDue = readJalaliField(form, 'first_due_date');
+    if (!firstDue) return fail('تاریخ سررسید را انتخاب کنید.');
+    const amount = parseAmount(fieldValue(form, 'default_amount'));
+    if (amount === null) return fail('مبلغ را به تومان و به‌صورت عدد صحیح مثبت وارد کنید.');
+
+    const input: CreatePlanInput = {
+      ...common,
+      first_due_date: firstDue,
+      default_amount: amount,
+    };
+
+    if (type === 'installment') {
+      const count = parseCount(fieldValue(form, 'installment_count'), null);
+      if (count === null || count < 1 || count > 120) {
+        return fail('تعداد اقساط باید بین ۱ تا ۱۲۰ باشد.');
+      }
+      const paidCount = parseCount(fieldValue(form, 'paid_count'), 0);
+      if (paidCount === null || paidCount < 0 || paidCount >= count) {
+        return fail('تعداد اقساط پرداخت‌شده باید بین ۰ و کمتر از کل اقساط باشد.');
+      }
+      const interval = parseCount(fieldValue(form, 'interval_months'), 1);
+      if (interval === null || interval < 1 || interval > 12) {
+        return fail('فاصله اقساط باید بین ۱ تا ۱۲ ماه باشد.');
+      }
+      input.installment_count = count;
+      input.paid_count = paidCount;
+      input.interval_months = interval;
+    }
+
+    if (form.dataset.busy === '1') return;
+    form.dataset.busy = '1';
+    setFormBusy(form, true);
+    try {
+      const res = await api.createPlan(input);
+      haptic('success');
+      setState({
+        plans: res.plans,
+        installments: res.installments,
+        sheet: null,
+        plansFilter: 'active',
+        expandedPlanId: res.planId,
+        editingInstallmentId: null,
+      });
+      toast('طرح با موفقیت ثبت شد');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
+      fail(errorMessage(err));
+    } finally {
+      delete form.dataset.busy;
+      setFormBusy(form, false);
+    }
+    return;
+  }
+
+  // Edit: PATCH /api/plans/:id only accepts the fields below.
+  if (!Number.isFinite(planId) || planId <= 0) return fail('طرح موردنظر پیدا نشد.');
+  const input: UpdatePlanInput = { ...common };
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const res = await api.updatePlan(planId, input);
+    haptic('success');
+    setState({ plans: res.plans, installments: res.installments, sheet: null });
+    toast('تغییرات طرح ذخیره شد');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    fail(errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
+
+async function handleInstallmentSubmit(form: HTMLFormElement): Promise<void> {
+  const fail = (message: string): void => {
+    haptic('error');
+    setError(form, message);
+  };
+  setError(form, '');
+  const id = Number(form.dataset.id);
+  if (!Number.isFinite(id)) return fail('قسط موردنظر پیدا نشد.');
+  const amount = parseAmount(fieldValue(form, 'amount'));
+  if (amount === null) return fail('مبلغ قسط باید عددی صحیح و مثبت باشد.');
+  const dueDate = readJalaliField(form, 'due_date');
+  if (!dueDate) return fail('تاریخ سررسید را انتخاب کنید.');
+  const receiptNote = fieldValue(form, 'receipt_note');
+  if (receiptNote.length > 500) return fail('یادداشت رسید نمی‌تواند بیشتر از ۵۰۰ کاراکتر باشد.');
+
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const res = await api.updateInstallment(id, {
+      amount,
+      due_date: dueDate,
+      receipt_note: receiptNote,
+    });
+    haptic('success');
+    setState({
+      plans: res.plans,
+      installments: res.installments,
+      editingInstallmentId: null,
+    });
+    toast('قسط به‌روزرسانی شد');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    fail(errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
+
+async function handleProfileSubmit(form: HTMLFormElement): Promise<void> {
+  const fail = (message: string): void => {
+    haptic('error');
+    setError(form, message);
+  };
+  setError(form, '');
+  const name = fieldValue(form, 'name');
+  if (!name) return fail('نام نمایشی نمی‌تواند خالی باشد.');
+  const incomeRaw = fieldValue(form, 'monthly_income');
+  let monthlyIncome: number | null = null;
+  if (incomeRaw !== '') {
+    const normalized = numericValue(incomeRaw);
+    if (!/^\d+$/.test(normalized)) {
+      return fail('درآمد ماهانه باید عددی صحیح و نامنفی باشد.');
+    }
+    const value = Number(normalized);
+    if (!Number.isSafeInteger(value)) {
+      return fail('عدد درآمد ماهانه بسیار بزرگ است.');
+    }
+    monthlyIncome = value;
+  }
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const res = await api.updateSettings({ name, monthly_income: monthlyIncome });
+    haptic('success');
+    setState({ user: res.user });
+    toast('مشخصات ذخیره شد');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    fail(errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
+
+async function handleRemindersSubmit(form: HTMLFormElement): Promise<void> {
+  const fail = (message: string): void => {
+    haptic('error');
+    setError(form, message);
+  };
+  setError(form, '');
+  const daysRaw = normalizeDigits(fieldValue(form, 'remind_days'));
+  const days: number[] = [];
+  if (daysRaw !== '') {
+    const tokens = daysRaw.split(/[،,\s]+/).filter((token) => token.length > 0);
+    if (tokens.length === 0) return fail('روزهای یادآوری باید عددهایی بین ۰ تا ۳۰ باشند.');
+    for (const token of tokens) {
+      if (!/^\d+$/.test(token)) {
+        return fail('روزهای یادآوری باید عددهایی بین ۰ تا ۳۰ باشند.');
+      }
+      const value = Number(token);
+      if (!Number.isSafeInteger(value) || value < 0 || value > 30) {
+        return fail('روزهای یادآوری باید بین ۰ تا ۳۰ باشند.');
+      }
+      days.push(value);
+    }
+  }
+  const uniqueDays = Array.from(new Set(days)).sort((a, b) => b - a);
+  const hourRaw = normalizeDigits(fieldValue(form, 'remind_hour'));
+  const hour = Number(hourRaw);
+  if (!/^\d+$/.test(hourRaw) || !Number.isSafeInteger(hour) || hour < 0 || hour > 23) {
+    return fail('ساعت یادآوری باید بین ۰ تا ۲۳ باشد.');
+  }
+
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const res = await api.updateSettings({ remind_days: uniqueDays, remind_hour: hour });
+    haptic('success');
+    setState({ user: res.user });
+    toast('یادآوری‌ها ذخیره شد');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    fail(errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
+
+async function handlePinSet(form: HTMLFormElement): Promise<void> {
+  const fail = (message: string): void => {
+    haptic('error');
+    setError(form, message);
+  };
+  setError(form, '');
+  const user = state.user;
+  if (!user) return;
+  const currentPin = normalizeDigits(fieldValue(form, 'current_pin'));
+  const pin = normalizeDigits(fieldValue(form, 'pin'));
+  const confirmPin = normalizeDigits(fieldValue(form, 'pin_confirm'));
+
+  if (!/^\d{4,8}$/.test(pin)) return fail('رمز باید بین ۴ تا ۸ رقم باشد.');
+  if (pin !== confirmPin) return fail('تکرار رمز با رمز جدید یکسان نیست.');
+  if (user.pin_enabled && !currentPin) return fail('برای تغییر رمز، رمز فعلی را وارد کنید.');
+  if (user.pin_enabled && !/^\d{4,8}$/.test(currentPin)) {
+    return fail('رمز باید بین ۴ تا ۸ رقم باشد.');
+  }
+
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const res = await api.setPin(pin, user.pin_enabled ? currentPin : undefined);
+    haptic('success');
+    setState({ user: { ...user, pin_enabled: res.pin_enabled } });
+    toast(user.pin_enabled ? 'رمز تغییر کرد' : 'رمز تنظیم شد');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    fail(errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
+
+async function handlePinRemove(form: HTMLFormElement): Promise<void> {
+  const fail = (message: string): void => {
+    haptic('error');
+    setError(form, message);
+  };
+  setError(form, '');
+  const user = state.user;
+  if (!user) return;
+  const currentPin = normalizeDigits(fieldValue(form, 'current_pin'));
+  if (user.pin_enabled && !currentPin) return fail('رمز فعلی را وارد کنید.');
+  if (user.pin_enabled && !/^\d{4,8}$/.test(currentPin)) {
+    return fail('رمز باید بین ۴ تا ۸ رقم باشد.');
+  }
+
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const res = await api.removePin(user.pin_enabled ? currentPin : undefined);
+    haptic('success');
+    setState({ user: { ...user, pin_enabled: res.pin_enabled } });
+    toast('رمز حذف شد');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    fail(errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
+
+function handleSubmit(event: SubmitEvent): void {
+  const form = event.target as HTMLFormElement | null;
+  if (!form || !form.matches('form[data-form]')) return;
+  event.preventDefault();
+  const kind = form.dataset.form;
+  const runner = (): Promise<void> => {
+    switch (kind) {
+      case 'lock':
+        return handleLockSubmit(form);
+      case 'plan':
+        return handlePlanSubmit(form);
       case 'installment':
-        void handleInstallmentEdit(form);
-        break;
-      case 'settings-profile':
-        void handleSettingsProfile(form);
-        break;
+        return handleInstallmentSubmit(form);
+      case 'profile':
+        return handleProfileSubmit(form);
+      case 'reminders':
+        return handleRemindersSubmit(form);
       case 'pin-set':
-        void handlePinSet(form);
-        break;
-      case 'pin-change':
-        void handlePinChange(form);
-        break;
+        return handlePinSet(form);
       case 'pin-remove':
-        void handlePinRemove(form);
-        break;
+        return handlePinRemove(form);
       default:
-        break;
+        return Promise.resolve();
     }
-  });
-
-  document.addEventListener('change', (event) => {
-    const target = event.target as HTMLElement | null;
-    if (!target) return;
-    if (target instanceof HTMLInputElement && target.dataset.input === 'import-backup') {
-      void handleImportBackup(target);
-      return;
-    }
-    if (target instanceof HTMLSelectElement && target.name === 'plan_type') {
-      const form = target.closest<HTMLFormElement>('form');
-      if (form) syncPlanTypeBlocks(form);
-      return;
-    }
-    if (target instanceof HTMLSelectElement && target.name === 'provider') {
-      const form = target.closest<HTMLFormElement>('form');
-      if (!form) return;
-      const template = PROVIDER_TEMPLATES[target.value as keyof typeof PROVIDER_TEMPLATES];
-      if (!template) return;
-      const countEl = form.querySelector<HTMLInputElement>('[name="installment_count"]');
-      const amountEl = form.querySelector<HTMLInputElement>('[name="default_amount"]');
-      const titleEl = form.querySelector<HTMLInputElement>('[name="title"]');
-      if (countEl) countEl.value = String(template.defaultCount);
-      if (amountEl && !amountEl.value) amountEl.value = String(template.defaultAmount);
-      if (titleEl && !titleEl.value.trim()) titleEl.value = template.defaultTitle;
-    }
-  });
-
-  document.addEventListener('visibilitychange', () => {
-    if (
-      document.visibilityState === 'visible' &&
-      state.screen === 'app' &&
-      state.user?.pin_enabled &&
-      !state.locked
-    ) {
-      lockError = '';
-      setState({ locked: true });
+  };
+  void runner().catch((err: unknown) => {
+    if (!(err instanceof ApiError && err.status === 401)) {
+      toast(errorMessage(err), 'error');
     }
   });
 }
 
-onUnauthorized(() => {
-  setState({ screen: 'login', user: null, plans: [], installments: [], locked: false, sheet: null });
-});
+// ---------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------
 
-onRender(draw);
-applyTheme(savedPalette(), savedMode());
-bindJalaliFields();
-bindEvents();
-initTelegram();
-void boot();
+function init(): void {
+  initTelegram();
+  bindJalaliFields();
+  onRender(renderApp);
+  onUnauthorized(() => {
+    setState({
+      screen: 'login',
+      user: null,
+      plans: [],
+      installments: [],
+      sheet: null,
+      locked: false,
+      busy: false,
+      expandedPlanId: null,
+      editingInstallmentId: null,
+    });
+  });
+
+  document.addEventListener('click', (event) => {
+    void handleClick(event).catch((err: unknown) => {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        haptic('error');
+        toast(errorMessage(err), 'error');
+      }
+    });
+  });
+  document.addEventListener('change', handleChange);
+  document.addEventListener('submit', (event) => handleSubmit(event as SubmitEvent));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.sheet) setState({ sheet: null });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') lockIfNeeded();
+  });
+  window.addEventListener('focus', () => lockIfNeeded());
+
+  render();
+  void bootstrap();
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init, { once: true });
+} else {
+  init();
+}
