@@ -5,6 +5,7 @@
  */
 
 import type {
+  AnalyticsResponse,
   ApiErrorBody,
   Installment,
   Plan,
@@ -147,6 +148,10 @@ export const api = {
 
   plans(): Promise<PlansPayload> {
     return request('/api/plans');
+  },
+
+  getAnalytics(): Promise<AnalyticsResponse> {
+    return request('/api/analytics');
   },
 
   createPlan(input: CreatePlanInput): Promise<PlansPayload & { planId: number }> {

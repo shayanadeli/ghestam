@@ -3,9 +3,16 @@
  * this state, so every mutation re-renders the shell.
  */
 
-import type { Installment, Plan, PlanType, User } from '../shared/types';
+import type {
+  AnalyticsResponse,
+  Installment,
+  Plan,
+  PlanType,
+  User,
+} from '../shared/types';
+import { todayIso } from './format';
 
-export type TabId = 'dashboard' | 'plans' | 'settings';
+export type TabId = 'dashboard' | 'plans' | 'analytics' | 'settings';
 export type Screen = 'loading' | 'login' | 'app' | 'error';
 export type PlansFilter = 'active' | 'archived';
 
@@ -19,12 +26,35 @@ export interface ToastState {
   kind: 'ok' | 'error';
 }
 
+export interface SimulatorFormState {
+  title: string;
+  amount: string;
+  count: string;
+  interval: string;
+  firstDueDate: string;
+}
+
+export function defaultSimulatorForm(): SimulatorFormState {
+  return {
+    title: '',
+    amount: '',
+    count: '۶',
+    interval: '۱',
+    firstDueDate: todayIso(),
+  };
+}
+
 export interface AppState {
   screen: Screen;
   screenError: string;
   user: User | null;
   plans: Plan[];
   installments: Installment[];
+  analytics: AnalyticsResponse | null;
+  analyticsLoading: boolean;
+  analyticsError: string;
+  analyticsSelectedMonth: string | null;
+  simulator: SimulatorFormState;
   tab: TabId;
   plansFilter: PlansFilter;
   expandedPlanId: number | null;
@@ -42,6 +72,11 @@ export const state: AppState = {
   user: null,
   plans: [],
   installments: [],
+  analytics: null,
+  analyticsLoading: false,
+  analyticsError: '',
+  analyticsSelectedMonth: null,
+  simulator: defaultSimulatorForm(),
   tab: 'dashboard',
   plansFilter: 'active',
   expandedPlanId: null,

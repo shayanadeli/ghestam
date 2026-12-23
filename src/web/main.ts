@@ -22,7 +22,17 @@ import { icon } from './icons';
 import { applyTheme, isBlurred, setBlurred } from './prefs';
 import { bindJalaliFields, readJalaliField } from './jalali-field';
 import { haptic, initTelegram } from './telegram';
-import { onRender, planById, render, setState, state, toast, type TabId } from './store';
+import {
+  defaultSimulatorForm,
+  onRender,
+  planById,
+  render,
+  setState,
+  state,
+  toast,
+  type TabId,
+} from './store';
+import { analyticsView, syncSimulatorForm } from './views/analytics';
 import { dashboardView } from './views/dashboard';
 import { plansView } from './views/plans';
 import { settingsView } from './views/settings';
@@ -32,9 +42,10 @@ const THEME_IDS: ThemeId[] = ['navy', 'green', 'teal', 'graphite'];
 const MODE_IDS: ColorMode[] = ['auto', 'light', 'dark'];
 const PLAN_TYPES: PlanType[] = ['installment', 'check', 'single'];
 
-const TABS: { id: TabId; label: string; icon: 'home' | 'list' | 'settings' }[] = [
+const TABS: { id: TabId; label: string; icon: 'home' | 'list' | 'chart' | 'settings' }[] = [
   { id: 'dashboard', label: 'خانه', icon: 'home' },
   { id: 'plans', label: 'اقساط', icon: 'list' },
+  { id: 'analytics', label: 'تحلیل', icon: 'chart' },
   { id: 'settings', label: 'تنظیمات', icon: 'settings' },
 ];
 
@@ -71,6 +82,11 @@ async function bootstrap(): Promise<void> {
     user: null,
     plans: [],
     installments: [],
+    analytics: null,
+    analyticsLoading: false,
+    analyticsError: '',
+    analyticsSelectedMonth: null,
+    simulator: defaultSimulatorForm(),
     tab: 'dashboard',
     plansFilter: 'active',
     expandedPlanId: null,
@@ -88,9 +104,21 @@ async function bootstrap(): Promise<void> {
     setState({ user: me.user, locked: me.user.pin_enabled });
     const data = await api.plans();
     setState({ screen: 'app', plans: data.plans, installments: data.installments });
+    if (!state.locked) void refreshAnalytics();
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      setState({ screen: 'login', user: null, locked: false, plans: [], installments: [] });
+      setState({
+        screen: 'login',
+        user: null,
+        locked: false,
+        plans: [],
+        installments: [],
+        analytics: null,
+        analyticsLoading: false,
+        analyticsError: '',
+        analyticsSelectedMonth: null,
+        simulator: defaultSimulatorForm(),
+      });
       return;
     }
     setState({ screen: 'error', screenError: errorMessage(err) });
@@ -252,7 +280,13 @@ function toastView(): string {
 
 function appView(): string {
   const content =
-    state.tab === 'dashboard' ? dashboardView() : state.tab === 'plans' ? plansView() : settingsView();
+    state.tab === 'dashboard'
+      ? dashboardView()
+      : state.tab === 'plans'
+        ? plansView()
+        : state.tab === 'analytics'
+          ? analyticsView()
+          : settingsView();
   return `
     <div class="shell">
       ${topbarView()}
@@ -304,7 +338,7 @@ function lockIfNeeded(): void {
   }
   if (Date.now() < suppressLockUntil) return;
   if (state.screen !== 'app' || !state.user?.pin_enabled || state.locked) return;
-  setState({ locked: true, sheet: null, editingInstallmentId: null });
+  setState(lockedStatePatch());
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +392,37 @@ async function runAction(task: () => Promise<void>): Promise<void> {
   } finally {
     setState({ busy: false });
   }
+}
+
+let analyticsRequestSeq = 0;
+
+async function refreshAnalytics(): Promise<void> {
+  if (!state.user || state.screen !== 'app' || state.locked) return;
+  const seq = ++analyticsRequestSeq;
+  setState({ analyticsLoading: true, analyticsError: '' });
+  try {
+    const data = await api.getAnalytics();
+    if (seq !== analyticsRequestSeq) return;
+    setState({ analytics: data, analyticsLoading: false, analyticsError: '' });
+  } catch (err) {
+    if (seq !== analyticsRequestSeq) return;
+    if (err instanceof ApiError && err.status === 401) return;
+    setState({ analyticsLoading: false, analyticsError: errorMessage(err) });
+  }
+}
+
+function lockedStatePatch() {
+  analyticsRequestSeq++;
+  return {
+    locked: true,
+    sheet: null,
+    editingInstallmentId: null,
+    analytics: null,
+    analyticsLoading: false,
+    analyticsError: '',
+    analyticsSelectedMonth: null,
+    simulator: defaultSimulatorForm(),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -469,9 +534,26 @@ async function handleClick(event: MouseEvent): Promise<void> {
   switch (action) {
     case 'tab': {
       const tab = button.dataset.tab;
-      if (tab !== 'dashboard' && tab !== 'plans' && tab !== 'settings') return;
+      if (tab !== 'dashboard' && tab !== 'plans' && tab !== 'analytics' && tab !== 'settings') {
+        return;
+      }
       haptic('tap');
       setState({ tab, sheet: null, editingInstallmentId: null });
+      if (tab === 'analytics' && !state.analytics && !state.analyticsLoading) {
+        void refreshAnalytics();
+      }
+      return;
+    }
+
+    case 'retry-analytics': {
+      haptic('tap');
+      void refreshAnalytics();
+      return;
+    }
+
+    case 'reset-simulator': {
+      haptic('tap');
+      setState({ simulator: defaultSimulatorForm() });
       return;
     }
 
@@ -486,7 +568,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
 
     case 'lock': {
       haptic('tap');
-      setState({ locked: true, sheet: null, editingInstallmentId: null });
+      setState(lockedStatePatch());
       return;
     }
 
@@ -553,6 +635,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
       await runAction(async () => {
         const res = await api.updateInstallment(id, { paid: nextPaid });
         setState({ plans: res.plans, installments: res.installments });
+        void refreshAnalytics();
         if (nextPaid && res.planCompleted) {
           haptic('success');
           toast(`تبریک! همه اقساط طرح «${res.completedPlanTitle || item.plan_title}» پرداخت شد.`);
@@ -577,6 +660,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
           expandedPlanId: nextArchived && state.expandedPlanId === id ? null : state.expandedPlanId,
           editingInstallmentId: nextArchived ? null : state.editingInstallmentId,
         });
+        void refreshAnalytics();
         haptic('success');
         toast(nextArchived ? 'طرح بایگانی شد' : 'طرح به حالت جاری برگشت');
       });
@@ -600,6 +684,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
           editingInstallmentId: null,
           sheet: state.sheet?.kind === 'edit' && state.sheet.planId === id ? null : state.sheet,
         });
+        void refreshAnalytics();
         haptic('success');
         toast('طرح حذف شد');
       });
@@ -747,6 +832,7 @@ async function handleBackupFile(input: HTMLInputElement): Promise<void> {
         editingInstallmentId: null,
         sheet: null,
       });
+      void refreshAnalytics();
       haptic('success');
       toast(`${faNum(res.importedCount)} طرح با موفقیت بازیابی شد.`);
     });
@@ -769,6 +855,12 @@ function handleChange(event: Event): void {
     return;
   }
 
+  const simulatorForm = target.closest<HTMLFormElement>('form[data-form="simulator"]');
+  if (simulatorForm) {
+    syncSimulatorForm(simulatorForm);
+    return;
+  }
+
   if (target.matches('[data-plan-type-select]')) {
     const form = target.closest('form');
     if (form) applyPlanTypeVisibility(form);
@@ -779,6 +871,13 @@ function handleChange(event: Event): void {
     const form = target.closest('form');
     if (form) applyProviderTemplate(target, form);
   }
+}
+
+function handleInput(event: Event): void {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  const form = target.closest<HTMLFormElement>('form[data-form="simulator"]');
+  if (form) syncSimulatorForm(form);
 }
 
 // ---------------------------------------------------------------------------
@@ -803,6 +902,7 @@ async function handleLockSubmit(form: HTMLFormElement): Promise<void> {
     if (res.valid) {
       haptic('success');
       setState({ locked: false });
+      void refreshAnalytics();
     } else {
       haptic('error');
       setError(form, 'رمز اشتباه است. دوباره تلاش کنید.');
@@ -903,6 +1003,7 @@ async function handlePlanSubmit(form: HTMLFormElement): Promise<void> {
         expandedPlanId: res.planId,
         editingInstallmentId: null,
       });
+      void refreshAnalytics();
       toast('طرح با موفقیت ثبت شد');
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
@@ -924,6 +1025,7 @@ async function handlePlanSubmit(form: HTMLFormElement): Promise<void> {
     const res = await api.updatePlan(planId, input);
     haptic('success');
     setState({ plans: res.plans, installments: res.installments, sheet: null });
+    void refreshAnalytics();
     toast('تغییرات طرح ذخیره شد');
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) return;
@@ -964,6 +1066,7 @@ async function handleInstallmentSubmit(form: HTMLFormElement): Promise<void> {
       installments: res.installments,
       editingInstallmentId: null,
     });
+    void refreshAnalytics();
     toast('قسط به‌روزرسانی شد');
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) return;
@@ -1002,6 +1105,7 @@ async function handleProfileSubmit(form: HTMLFormElement): Promise<void> {
     const res = await api.updateSettings({ name, monthly_income: monthlyIncome });
     haptic('success');
     setState({ user: res.user });
+    void refreshAnalytics();
     toast('مشخصات ذخیره شد');
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) return;
@@ -1146,6 +1250,8 @@ function handleSubmit(event: SubmitEvent): void {
         return handlePinSet(form);
       case 'pin-remove':
         return handlePinRemove(form);
+      case 'simulator':
+        return Promise.resolve();
       default:
         return Promise.resolve();
     }
@@ -1166,11 +1272,17 @@ function init(): void {
   bindJalaliFields();
   onRender(renderApp);
   onUnauthorized(() => {
+    analyticsRequestSeq++;
     setState({
       screen: 'login',
       user: null,
       plans: [],
       installments: [],
+      analytics: null,
+      analyticsLoading: false,
+      analyticsError: '',
+      analyticsSelectedMonth: null,
+      simulator: defaultSimulatorForm(),
       sheet: null,
       locked: false,
       busy: false,
@@ -1188,6 +1300,7 @@ function init(): void {
     });
   });
   document.addEventListener('change', handleChange);
+  document.addEventListener('input', handleInput);
   document.addEventListener('submit', (event) => handleSubmit(event as SubmitEvent));
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && state.sheet) setState({ sheet: null });

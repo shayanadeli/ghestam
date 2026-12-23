@@ -31,6 +31,118 @@ function upcomingRow(item: Installment): string {
     </div>`;
 }
 
+function countdownCard(): string {
+  const analytics = state.analytics;
+  const link = `<button type="button" class="btn btn-sm btn-soft" data-action="tab" data-tab="analytics">تحلیل ${icon('chevronLeft')}</button>`;
+
+  if (!analytics) {
+    if (state.analyticsError) {
+      return `
+        <section class="card countdown-card" aria-label="روز آزادی از قسط">
+          <div class="row-between">
+            <div class="row" style="gap:8px">
+              <span class="countdown-icon">${icon('flag')}</span>
+              <div>
+                <div class="section-title">روز آزادی از قسط</div>
+                <div class="section-sub">تحلیل فعلاً در دسترس نیست</div>
+              </div>
+            </div>
+            ${link}
+          </div>
+          <div class="countdown-degrade">
+            <span class="tiny">${esc(state.analyticsError)}</span>
+            <button type="button" class="btn btn-sm" data-action="retry-analytics">${icon('refresh')} تلاش دوباره</button>
+          </div>
+        </section>`;
+    }
+    return `
+      <section class="card countdown-card" aria-label="روز آزادی از قسط">
+        <div class="row-between">
+          <div class="row" style="gap:8px">
+            <span class="countdown-icon">${icon('flag')}</span>
+            <div>
+              <div class="section-title">روز آزادی از قسط</div>
+              <div class="section-sub">در حال محاسبه شمارش معکوس…</div>
+            </div>
+          </div>
+          ${link}
+        </div>
+      </section>`;
+  }
+
+  const freedom = analytics.freedom;
+  const next = freedom.next_relief;
+  const progress = Math.min(100, Math.max(0, freedom.progress_percent));
+
+  return `
+    <section class="card countdown-card" aria-label="روز آزادی از قسط">
+      <div class="row-between">
+        <div class="row" style="gap:8px">
+          <span class="countdown-icon">${icon('flag')}</span>
+          <div>
+            <div class="section-title">روز آزادی از قسط</div>
+            <div class="section-sub">${freedom.is_debt_free ? 'بدهی اقساطی فعالی نداری' : 'شمارش معکوس تا پرداخت آخرین قسط'}</div>
+          </div>
+        </div>
+        ${link}
+      </div>
+
+      ${
+        freedom.is_debt_free
+          ? `<div class="countdown-free">
+              <span class="countdown-free-mark">${icon('spark')}</span>
+              <div>
+                <strong>تبریک! از قسط‌ها آزاد شدی.</strong>
+                <div class="tiny">هیچ قسط پرداخت‌نشده‌ای برای طرح‌های فعال باقی نمانده است.</div>
+              </div>
+            </div>`
+          : ''
+      }
+
+      <div class="countdown-stats">
+        <div class="countdown-stat">
+          <span class="countdown-stat-label">${freedom.is_debt_free ? 'وضعیت' : 'روز آزادی'}</span>
+          ${
+            freedom.is_debt_free
+              ? '<strong class="countdown-stat-value is-success">آزاد از قسط</strong>'
+              : `<strong class="countdown-days">${faNum(freedom.days_remaining)} روز</strong>`
+          }
+          <span class="tiny">${esc(freedom.is_debt_free ? 'همه اقساط پرداخت شده' : (freedom.debt_free_jalali ?? '—'))}</span>
+        </div>
+        <div class="countdown-stat">
+          <span class="countdown-stat-label">بدهی باقی‌مانده</span>
+          <strong class="countdown-stat-value mono">${esc(money(freedom.total_remaining_debt))}</strong>
+          <span class="tiny">${faNum(progress)}٪ پیشرفت پرداخت</span>
+        </div>
+      </div>
+
+      <div class="progress${freedom.is_debt_free || progress >= 100 ? ' is-success' : ''}" role="progressbar" aria-label="پیشرفت پرداخت بدهی" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}">
+        <i style="width:${progress}%"></i>
+      </div>
+
+      ${
+        next
+          ? `<div class="relief-next">
+              <div class="row-between">
+                <span class="relief-next-label">نقطه تنفس بعدی</span>
+                <span class="badge">${esc(next.label)}</span>
+              </div>
+              <div class="relief-next-row">
+                <span class="relief-next-amount mono">+ ${esc(money(next.freed_amount))} در ماه</span>
+                <span class="tiny wrap-any">${esc(next.finished_plan_titles.join('، '))}</span>
+              </div>
+            </div>`
+          : ''
+      }
+
+      ${
+        state.analyticsError
+          ? `<div class="tiny countdown-stale">به‌روزرسانی تحلیل انجام نشد. <button type="button" class="countdown-retry" data-action="retry-analytics">تلاش دوباره</button></div>`
+          : ''
+      }
+    </section>`;
+}
+
 export function dashboardView(): string {
   const today = todayIso();
   const active = state.installments.filter((item) => !item.archived);
@@ -65,6 +177,8 @@ export function dashboardView(): string {
           <i style="width:${monthProgress}%"></i>
         </div>
       </section>
+
+      ${countdownCard()}
 
       <div class="kpi-grid">
         <div class="kpi">

@@ -592,7 +592,7 @@ p {
   max-width: 780px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   padding: 6px 8px;
 }
 
@@ -2000,4 +2000,539 @@ button.switch {
   border: 1px solid var(--border);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
+}
+
+/* ------------------------------------------------------------------ *
+ * Debt-free countdown card (dashboard)
+ * ------------------------------------------------------------------ */
+
+.countdown-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.countdown-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex: none;
+}
+
+.countdown-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.countdown-degrade {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.countdown-free {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--success-soft);
+  border: 1px solid color-mix(in srgb, var(--success) 25%, transparent);
+  color: var(--success);
+  font-size: 12.5px;
+}
+
+.countdown-free strong {
+  display: block;
+  font-size: 13px;
+}
+
+.countdown-free .tiny {
+  color: color-mix(in srgb, var(--success) 72%, var(--text-2));
+}
+
+.countdown-free-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--success) 16%, var(--surface));
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.countdown-free-mark svg {
+  width: 17px;
+  height: 17px;
+}
+
+.countdown-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.countdown-stat {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.countdown-stat-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-3);
+}
+
+.countdown-days {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--accent);
+  line-height: 1.35;
+}
+
+.countdown-stat-value {
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.countdown-stat-value.is-success {
+  color: var(--success);
+}
+
+.relief-next {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.relief-next-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+
+.relief-next-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.relief-next-amount {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--success);
+}
+
+.countdown-stale {
+  color: var(--warning);
+}
+
+.countdown-retry {
+  color: var(--accent);
+  font-weight: 700;
+  padding: 0;
+  text-decoration: underline;
+}
+
+/* ------------------------------------------------------------------ *
+ * Analytics: income notice, 12-month chart & month detail
+ * ------------------------------------------------------------------ */
+
+.income-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--info-soft);
+  border: 1px solid color-mix(in srgb, var(--info) 25%, var(--border));
+}
+
+.income-notice-icon {
+  display: inline-flex;
+  color: var(--info);
+  flex: none;
+}
+
+.income-notice-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.income-notice-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--info);
+}
+
+.income-notice .tiny {
+  color: var(--text-2);
+}
+
+.chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chart-area {
+  position: relative;
+  height: 138px;
+}
+
+.chart-cols {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 2px;
+  height: 100%;
+  align-items: end;
+}
+
+.chart-col {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0 1px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  border-radius: 9px 9px 4px 4px;
+  transition: background-color 0.15s ease;
+}
+
+.chart-col:hover {
+  background: var(--surface-2);
+}
+
+.chart-col.is-selected {
+  background: var(--accent-soft);
+}
+
+.bar-stack {
+  width: 100%;
+  max-width: 15px;
+  display: flex;
+  flex-direction: column-reverse;
+  border-radius: 6px 6px 2px 2px;
+  overflow: hidden;
+  transition: height 0.2s ease;
+}
+
+.bar-seg {
+  display: block;
+  width: 100%;
+  flex: none;
+  min-height: 2px;
+}
+
+.bar-base.is-safe {
+  background: var(--success);
+}
+
+.bar-base.is-warning {
+  background: var(--warning);
+}
+
+.bar-base.is-danger {
+  background: var(--danger);
+}
+
+.bar-delta {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--info) 0,
+    var(--info) 4px,
+    color-mix(in srgb, var(--info) 45%, var(--surface)) 4px,
+    color-mix(in srgb, var(--info) 45%, var(--surface)) 8px
+  );
+}
+
+.bar-empty {
+  display: block;
+  width: 100%;
+  max-width: 15px;
+  height: 2px;
+  border-radius: 99px;
+  background: var(--border-strong);
+}
+
+.chart-threshold {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 2;
+  border-top: 1.5px dashed var(--danger);
+  pointer-events: none;
+}
+
+.chart-threshold-label {
+  position: absolute;
+  inset-inline-end: 2px;
+  top: 2px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--danger);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.chart-labels {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 2px;
+}
+
+.chart-x-label {
+  font-size: 9.5px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--text-3);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chart-x-label.is-selected {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-top: 4px;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.legend-safe {
+  background: var(--success);
+}
+
+.legend-warning {
+  background: var(--warning);
+}
+
+.legend-danger {
+  background: var(--danger);
+}
+
+.legend-sim {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--info) 0,
+    var(--info) 2px,
+    color-mix(in srgb, var(--info) 45%, var(--surface)) 2px,
+    color-mix(in srgb, var(--info) 45%, var(--surface)) 4px
+  );
+}
+
+.chart-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.month-detail {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.month-detail-empty {
+  padding: 8px 2px 0;
+}
+
+.month-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.month-detail-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.month-detail-grid span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.month-detail-grid strong {
+  font-size: 12.5px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.month-detail-delta {
+  margin-top: -2px;
+}
+
+/* ------------------------------------------------------------------ *
+ * Simulator result & relief milestones
+ * ------------------------------------------------------------------ */
+
+.sim-result {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sim-result--invalid {
+  border-inline-start-color: var(--danger);
+}
+
+.sim-result--safe {
+  border-inline-start-color: var(--success);
+}
+
+.sim-result--caution {
+  border-inline-start-color: var(--warning);
+}
+
+.sim-result--risky {
+  border-inline-start-color: var(--danger);
+}
+
+.sim-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sim-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sim-metrics span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.sim-metrics strong {
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.sim-reset-field {
+  justify-content: flex-end;
+}
+
+.sim-reset-field .btn {
+  min-height: 44px;
+}
+
+.relief-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.relief-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 0;
+  border-top: 1px solid var(--border);
+}
+
+.relief-item:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.relief-month {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.relief-amount {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--success);
+  white-space: nowrap;
+}
+
+.relief-plans {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+@media (max-width: 380px) {
+  .chart-area {
+    height: 122px;
+  }
+
+  .chart-x-label {
+    font-size: 9px;
+  }
+
+  .month-detail-grid {
+    grid-template-columns: 1fr;
+  }
 }
