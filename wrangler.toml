@@ -1,0 +1,23 @@
+name = "ghestam"
+main = "src/worker/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+APP_URL = "https://ghestam.wandering-queen-6be1.workers.dev"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ghestam-db"
+database_id = "87015101-9c5b-42ed-8535-98ce0dc3ef35"
+
+[ai]
+binding = "AI"
+
+[triggers]
+crons = ["0 * * * *"]

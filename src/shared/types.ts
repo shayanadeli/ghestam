@@ -1,0 +1,129 @@
+/**
+ * Shared domain types for Ghestam v2 (worker + shared code).
+ * API shapes follow docs/API_CONTRACT.md — keep client and server in sync.
+ */
+
+export type ThemeId = 'navy' | 'green' | 'teal' | 'graphite';
+export type ColorMode = 'auto' | 'light' | 'dark';
+export type ProviderId = 'bank_loan' | 'store' | 'digipay' | 'snapppay' | 'car' | 'other';
+export type PlanType = 'installment' | 'check' | 'single';
+
+export interface JalaliDate {
+  jy: number;
+  jm: number;
+  jd: number;
+}
+
+export interface IsoDateParts {
+  gy: number;
+  gm: number;
+  gd: number;
+}
+
+export interface TehranNow {
+  isoDate: string;
+  hour: number;
+  minute: number;
+  weekdayShort: string;
+  isFriday: boolean;
+}
+
+/** User as exposed by the API. Never contains `pin_hash`. */
+export interface User {
+  id: number;
+  telegram_id: number;
+  chat_id: number;
+  name: string;
+  monthly_income: number | null;
+  remind_days: number[];
+  remind_hour: number;
+  weekly_summary: boolean;
+  theme: ThemeId;
+  color_mode: ColorMode;
+  ics_token: string;
+  login_token: string;
+  overdue_reminder: boolean;
+  pin_enabled: boolean;
+  created_at: string;
+}
+
+export interface Plan {
+  id: number;
+  user_id: number;
+  title: string;
+  provider: string;
+  plan_type: PlanType;
+  sayadi_id: string;
+  recipient_name: string;
+  payment_info: string;
+  installment_count: number;
+  first_due_date: string;
+  interval_months: number;
+  default_amount: number;
+  note: string;
+  archived: boolean;
+  created_at: string;
+}
+
+export interface Installment {
+  id: number;
+  plan_id: number;
+  due_date: string;
+  amount: number;
+  paid_at: string | null;
+  snoozed_until: string | null;
+  plan_title: string;
+  provider: string;
+  archived: boolean;
+  receipt_note: string;
+  receipt_file_id: string | null;
+}
+
+export type ApiErrorCode =
+  | 'VALIDATION_ERROR'
+  | 'INVALID_TOKEN'
+  | 'UNAUTHORIZED'
+  | 'INVALID_TELEGRAM_AUTH'
+  | 'INVALID_CREDENTIALS'
+  | 'FORBIDDEN'
+  | 'PIN_REQUIRED'
+  | 'PIN_INVALID'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'TOO_MANY_ATTEMPTS'
+  | 'INTERNAL_ERROR';
+
+export interface ApiErrorBody {
+  error: string;
+  code: ApiErrorCode;
+}
+
+/** Cloudflare Worker environment bindings. Secrets are optional at type level (configured on Cloudflare). */
+export interface Env {
+  // Cloudflare binding types live in @cloudflare/workers-types (worker tsconfig only);
+  // keep these loose here so shared files also typecheck in the DOM-only web build.
+  DB: any;
+  ASSETS?: any;
+  AI?: any;
+  APP_URL?: string;
+  BOT_TOKEN?: string;
+  WEBHOOK_SECRET?: string;
+  DEV_AUTH_BYPASS?: string;
+  DEV_MOCK_TELEGRAM?: string;
+}
+
+export type AuthMethod = 'telegram' | 'bearer' | 'cookie' | 'dev';
+
+export type AppVariables = {
+  user: User;
+  authMethod: AuthMethod;
+  sessionId: string | null;
+};
+
+export type AppEnv = {
+  Bindings: Env;
+  Variables: AppVariables;
+};
+
+/** A D1 row with loosely-typed columns. */
+export type DbRow = Record<string, unknown>;

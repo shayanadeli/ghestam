@@ -1,0 +1,37 @@
+{
+  "name": "ghestam",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Ghestam (قسطم) — Persian Jalali installment, loan, Sayadi check and BNPL tracker on Cloudflare Workers + D1.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:worker": "wrangler dev --config wrangler.toml",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "npm run typecheck:worker && npm run typecheck:web",
+    "typecheck:worker": "tsc -p tsconfig.worker.json --noEmit",
+    "typecheck:web": "tsc -p tsconfig.web.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply ghestam-db --local --config wrangler.toml",
+    "deploy:dry-run": "wrangler deploy --dry-run --outdir .dry-run --config wrangler.toml"
+  },
+  "dependencies": {
+    "hono": "^4.13.27",
+    "jalaali-js": "^2.0.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@fontsource-variable/vazirmatn": "^5.3.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.176.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

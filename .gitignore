@@ -1,0 +1,25 @@
+# Local D1 database backups & secrets — NEVER commit or push
+backup-local.sql
+*.sql.bak
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+secrets/
+
+# Dependencies & build output
+node_modules/
+dist/
+.dry-run/
+coverage/
+*.tsbuildinfo
+
+# Wrangler local state
+.wrangler/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
