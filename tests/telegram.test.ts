@@ -1,13 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { addDaysIso, addJalaliMonths, getTehranNow } from '../src/shared/jalali';
+import { formatToman } from '../src/shared/persian';
 import type { AppEnv } from '../src/shared/types';
 import {
   handleTelegramWebhook,
   PAY_LIST_LIMIT,
   prioritizePayInstallments,
 } from '../src/worker/telegram';
-import type { InlineKeyboardMarkup, SendMessageOptions, TelegramClient } from '../src/worker/telegram-api';
+import {
+  downloadFile,
+  getFile,
+  type InlineKeyboardMarkup,
+  type SendMessageOptions,
+  type TelegramClient,
+} from '../src/worker/telegram-api';
 
 const SECRET = 'qa-synthetic-webhook-secret';
 const USER_A_TG = 1001;
@@ -128,9 +135,74 @@ class FakeTelegramD1 {
         inst.snoozed_until = params[0];
         return 1;
       }
+      if (normalized.startsWith('INSERT INTO plans')) {
+        const nextId = this.state.plans.reduce((max, p) => Math.max(max, Number(p.id)), 0) + 1;
+        const hasV2Columns =
+          normalized.includes('plan_type') &&
+          normalized.includes('sayadi_id') &&
+          normalized.includes('recipient_name');
+        if (hasV2Columns) {
+          this.state.plans.push({
+            id: nextId,
+            user_id: params[0],
+            title: params[1],
+            provider: params[2],
+            plan_type: params[3],
+            sayadi_id: params[4],
+            recipient_name: params[5],
+            payment_info: '',
+            installment_count: params[6],
+            first_due_date: params[7],
+            interval_months: params[8],
+            default_amount: params[9],
+            note: '',
+            archived: 0,
+            created_at: '2026-12-22 08:00:00',
+          });
+        } else {
+          this.state.plans.push({
+            id: nextId,
+            user_id: params[0],
+            title: params[1],
+            provider: params[2],
+            plan_type: 'installment',
+            sayadi_id: '',
+            recipient_name: '',
+            payment_info: '',
+            installment_count: params[3],
+            first_due_date: params[4],
+            interval_months: 1,
+            default_amount: params[5],
+            note: '',
+            archived: 0,
+            created_at: '2026-12-22 08:00:00',
+          });
+        }
+        lastInsertId = nextId;
+        return 1;
+      }
+      if (
+        normalized ===
+        'INSERT INTO installments (plan_id, due_date, amount, paid_at) VALUES (?, ?, ?, ?)'
+      ) {
+        const nextId =
+          this.state.installments.reduce((max, i) => Math.max(max, Number(i.id)), 0) + 1;
+        this.state.installments.push({
+          id: nextId,
+          plan_id: params[0],
+          due_date: params[1],
+          amount: params[2],
+          paid_at: params[3] ?? null,
+          snoozed_until: null,
+          receipt_note: '',
+          receipt_file_id: null,
+        });
+        return 1;
+      }
       throw new Error(`Unhandled fake D1 mutation: ${normalized}`);
     };
 
+    let lastInsertId = 0;
     const statement = {
       bind: (...next: unknown[]) => {
         params = next;
@@ -138,9 +210,20 @@ class FakeTelegramD1 {
       },
       all: async () => ({ results: queryAll() }),
       first: async () => queryAll()[0] ?? null,
-      run: async () => ({ meta: { changes: runMutation() } }),
+      run: async () => {
+        const changes = runMutation();
+        return { meta: { changes, last_row_id: lastInsertId } };
+      },
     };
     return statement;
+  }
+
+  async batch(statements: Array<{ run: () => Promise<unknown> }>) {
+    const results = [];
+    for (const stmt of statements) {
+      results.push(await stmt.run());
+    }
+    return results;
   }
 }
 
@@ -228,13 +311,19 @@ function makeInst(id: number, planId: number, dueDate: string, overrides: Row = 
   };
 }
 
-async function sendUpdate(state: TgState, tg: TelegramClient, update: unknown) {
+async function sendUpdate(
+  state: TgState,
+  tg: TelegramClient,
+  update: unknown,
+  extraEnv: Record<string, unknown> = {}
+) {
   const app = new Hono<AppEnv>();
   app.post('/telegram/webhook', (c) => handleTelegramWebhook(c, tg));
   const env = {
     DB: new FakeTelegramD1(state) as unknown as D1Database,
     WEBHOOK_SECRET: SECRET,
     DEV_MOCK_TELEGRAM: 'true',
+    ...extraEnv,
   } as unknown as AppEnv['Bindings'];
   const res = await app.request(
     '/telegram/webhook',
@@ -257,6 +346,20 @@ function messageUpdate(telegramId: number, name: string, text: string) {
       chat: { id: telegramId },
       from: { id: telegramId, first_name: name },
       text,
+    },
+  };
+}
+
+function voiceUpdate(
+  telegramId: number,
+  name: string,
+  voice: { file_id: string; duration?: number; file_size?: number }
+) {
+  return {
+    message: {
+      chat: { id: telegramId },
+      from: { id: telegramId, first_name: name },
+      voice,
     },
   };
 }
@@ -473,5 +576,332 @@ describe('Telegram callback ownership and payinfo', () => {
     expect(bad.status).toBe(200);
     expect(badFake.answered).toContain('شناسه نامعتبر است.');
     expect(badFake.sent).toHaveLength(0);
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('Telegram voice quick-add', () => {
+  const BOT_TOKEN = '123456:TEST-SECRET-BOT-TOKEN';
+
+  function mockedTelegramFetch(options?: { downloadBytes?: Uint8Array }) {
+    const downloadBytes = options?.downloadBytes ?? new Uint8Array([1, 2, 3, 4]);
+    return vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/getFile')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              file_id: 'voice-file-1',
+              file_unique_id: 'uniq-1',
+              file_size: downloadBytes.length,
+              file_path: 'voice/file_1.oga',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/file/bot') && url.endsWith('/voice/file_1.oga')) {
+        return new Response(downloadBytes, {
+          status: 200,
+          headers: { 'content-length': String(downloadBytes.length) },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+  }
+
+  it('rejects voice longer than 60s or larger than 2 MB without downloading or calling AI', async () => {
+    const state: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME)],
+      plans: [],
+      installments: [],
+    };
+    const fetchSpy = vi.fn(async () => new Response('should not download', { status: 500 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    const aiRun = vi.fn();
+
+    const longFake = makeFakeTelegram();
+    const longRes = await sendUpdate(
+      state,
+      longFake.tg,
+      voiceUpdate(USER_A_TG, USER_A_NAME, { file_id: 'v1', duration: 61, file_size: 1000 }),
+      { BOT_TOKEN, AI: { run: aiRun } }
+    );
+    expect(longRes.status).toBe(200);
+    expect(longFake.sent).toHaveLength(1);
+    expect(longFake.sent[0].text).toContain('۶۰');
+    expect(longFake.sent[0].text).toContain('متنی');
+
+    const bigFake = makeFakeTelegram();
+    const bigRes = await sendUpdate(
+      state,
+      bigFake.tg,
+      voiceUpdate(USER_A_TG, USER_A_NAME, {
+        file_id: 'v2',
+        duration: 10,
+        file_size: 2 * 1024 * 1024 + 1,
+      }),
+      { BOT_TOKEN, AI: { run: aiRun } }
+    );
+    expect(bigRes.status).toBe(200);
+    expect(bigFake.sent).toHaveLength(1);
+    expect(bigFake.sent[0].text).toContain('۲ مگابایت');
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(aiRun).not.toHaveBeenCalled();
+    expect(state.plans).toHaveLength(0);
+    expect(state.installments).toHaveLength(0);
+  });
+
+  it('transcribes voice, shows a preview and writes nothing to D1 until confirmation', async () => {
+    const state: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME)],
+      plans: [],
+      installments: [],
+    };
+    vi.stubGlobal('fetch', mockedTelegramFetch());
+    const aiRun = vi.fn(async (model: string) => {
+      if (model.includes('whisper')) {
+        return { text: 'دیجی‌پی ۴ قسط ماهی ۲ میلیون تومان' };
+      }
+      return null;
+    });
+
+    const fake = makeFakeTelegram();
+    const res = await sendUpdate(
+      state,
+      fake.tg,
+      voiceUpdate(USER_A_TG, USER_A_NAME, { file_id: 'voice-file-1', duration: 8, file_size: 1024 }),
+      { BOT_TOKEN, AI: { run: aiRun } }
+    );
+    expect(res.status).toBe(200);
+    expect(aiRun).toHaveBeenCalled();
+    expect(fake.sent).toHaveLength(1);
+
+    const preview = fake.sent[0];
+    expect(preview.chatId).toBe(USER_A_TG);
+    expect(preview.text).toContain('متن ویس');
+    expect(preview.text).toContain('دیجی‌پی ۴ قسط ماهی ۲ میلیون تومان');
+    expect(preview.text).toContain(formatToman(2_000_000));
+    expect(preview.text).toContain('۴ قسط');
+    expect(preview.text).toContain('دیجی‌پی');
+
+    const buttons = preview.replyMarkup?.inline_keyboard?.[0] ?? [];
+    expect(buttons).toHaveLength(2);
+    const confirmData = buttons[0].callback_data ?? '';
+    expect(confirmData.startsWith('qadd:')).toBe(true);
+    expect(Buffer.byteLength(confirmData, 'utf8')).toBeLessThanOrEqual(64);
+    expect(buttons[1].callback_data).toBe('qcancel');
+
+    // Nothing persisted until the user confirms.
+    expect(state.plans).toHaveLength(0);
+    expect(state.installments).toHaveLength(0);
+
+    const confirmFake = makeFakeTelegram();
+    const confirmRes = await sendUpdate(
+      state,
+      confirmFake.tg,
+      callbackUpdate(USER_A_TG, USER_A_NAME, confirmData)
+    );
+    expect(confirmRes.status).toBe(200);
+    expect(confirmFake.answered).toContain('ثبت شد ✅');
+    expect(state.plans).toHaveLength(1);
+    expect(state.plans[0]).toMatchObject({
+      user_id: 1,
+      provider: 'digipay',
+      plan_type: 'installment',
+      installment_count: 4,
+      default_amount: 2_000_000,
+      interval_months: 1,
+    });
+    expect(state.installments).toHaveLength(4);
+    expect(state.installments.every((i) => Number(i.amount) === 2_000_000)).toBe(true);
+  });
+
+  it('replies with a friendly Persian error when transcription fails', async () => {
+    const state: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME)],
+      plans: [],
+      installments: [],
+    };
+    vi.stubGlobal('fetch', mockedTelegramFetch());
+    const aiRun = vi.fn(async () => ({}));
+    const fake = makeFakeTelegram();
+    const res = await sendUpdate(
+      state,
+      fake.tg,
+      voiceUpdate(USER_A_TG, USER_A_NAME, { file_id: 'voice-file-1', duration: 5, file_size: 512 }),
+      { BOT_TOKEN, AI: { run: aiRun } }
+    );
+    expect(res.status).toBe(200);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0].text).toContain('متنی');
+    expect(state.plans).toHaveLength(0);
+  });
+
+  it('never leaks the bot token when Telegram file download fails', async () => {
+    const secret = 'ULTRA-SECRET-BOT-TOKEN';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error(`https://api.telegram.org/file/bot${secret}/voice/x.oga`);
+      })
+    );
+    await expect(downloadFile(secret, 'voice/x.oga')).rejects.toThrow('Telegram file download failed');
+    try {
+      await downloadFile(secret, 'voice/x.oga');
+    } catch (err) {
+      expect(String(err)).not.toContain(secret);
+      expect(String(err)).not.toContain('api.telegram.org');
+    }
+    expect(await getFile(secret, 'file-1')).toBeNull();
+
+    const state: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME)],
+      plans: [],
+      installments: [],
+    };
+    const aiRun = vi.fn();
+    const fake = makeFakeTelegram();
+    const res = await sendUpdate(
+      state,
+      fake.tg,
+      voiceUpdate(USER_A_TG, USER_A_NAME, { file_id: 'voice-file-1', duration: 5, file_size: 512 }),
+      { BOT_TOKEN: secret, AI: { run: aiRun } }
+    );
+    expect(res.status).toBe(200);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0].text).toContain('فایل صوتی');
+    expect(fake.sent[0].text).not.toContain(secret);
+    expect(JSON.stringify(fake.sent)).not.toContain(secret);
+    expect(aiRun).not.toHaveBeenCalled();
+    expect(state.plans).toHaveLength(0);
+  });
+});
+
+describe('Telegram forwarded bank-SMS quick-add', () => {
+  it('parses forwarded bank SMS with Rial-to-Toman conversion and shows confirm/cancel preview', async () => {
+    const state: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME)],
+      plans: [],
+      installments: [],
+    };
+    const fake = makeFakeTelegram();
+    const res = await sendUpdate(
+      state,
+      fake.tg,
+      messageUpdate(
+        USER_A_TG,
+        USER_A_NAME,
+        'بانک ملت: مبلغ ۲۵۰,۰۰۰,۰۰۰ ریال بابت قسط وام ۱۲ ماهه از فردا'
+      )
+    );
+    expect(res.status).toBe(200);
+    expect(fake.sent).toHaveLength(1);
+    const sent = fake.sent[0];
+    expect(sent.text).toContain('پیش‌نمایش ثبت سریع');
+    expect(sent.text).toContain(formatToman(25_000_000));
+    expect(sent.text).not.toContain('ریال');
+    const buttons = sent.replyMarkup?.inline_keyboard?.[0] ?? [];
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].callback_data?.startsWith('qadd:')).toBe(true);
+    expect(Buffer.byteLength(buttons[0].callback_data ?? '', 'utf8')).toBeLessThanOrEqual(64);
+    expect(buttons[1].callback_data).toBe('qcancel');
+
+    // Preview only: no plan/installments written before confirmation.
+    expect(state.plans).toHaveLength(0);
+    expect(state.installments).toHaveLength(0);
+  });
+
+  it('compacts rich Sayadi check drafts under 64 bytes and persists check fields after confirmation', async () => {
+    const today = getTehranNow().isoDate;
+    const state: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME)],
+      plans: [],
+      installments: [],
+    };
+    const fake = makeFakeTelegram();
+    const res = await sendUpdate(
+      state,
+      fake.tg,
+      messageUpdate(
+        USER_A_TG,
+        USER_A_NAME,
+        'چک صیادی ۱۴۰۵/۱۰/۱۵ به مبلغ ۲۵۰,۰۰۰,۰۰۰ ریال شناسه صیادی ۱۲۳۴۵۶۷۸۹۰۱۲۳۴۵۶ در وجه شرکت الف'
+      )
+    );
+    expect(res.status).toBe(200);
+    expect(fake.sent).toHaveLength(1);
+    const sent = fake.sent[0];
+    expect(sent.text).toContain(formatToman(25_000_000));
+    expect(sent.text).toContain('1234567890123456');
+    expect(sent.text).toContain('شرکت الف');
+    const buttons = sent.replyMarkup?.inline_keyboard?.[0] ?? [];
+    const confirmData = buttons[0].callback_data ?? '';
+    expect(confirmData.startsWith('qadd:v2:')).toBe(true);
+    expect(Buffer.byteLength(confirmData, 'utf8')).toBeLessThanOrEqual(64);
+    expect(state.plans).toHaveLength(0);
+    expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    const confirmFake = makeFakeTelegram();
+    await sendUpdate(state, confirmFake.tg, callbackUpdate(USER_A_TG, USER_A_NAME, confirmData));
+    expect(state.plans).toHaveLength(1);
+    expect(state.plans[0]).toMatchObject({
+      user_id: 1,
+      plan_type: 'check',
+      sayadi_id: '1234567890123456',
+      recipient_name: 'شرکت الف',
+      installment_count: 1,
+      first_due_date: '2027-01-05',
+      default_amount: 25_000_000,
+    });
+    expect(state.installments).toHaveLength(1);
+  });
+
+  it('keeps legacy qadd: callbacks working and rejects malformed qadd payloads with safe errors', async () => {
+    const state: TgState = {
+      users: [
+        makeUser(1, USER_A_TG, USER_A_NAME),
+        makeUser(2, USER_B_TG, USER_B_NAME),
+      ],
+      plans: [],
+      installments: [],
+    };
+    const legacyData = `qadd:${encodeURIComponent('store|6|2|1000000|2026-12-22|گوشی')}`;
+    const legacyFake = makeFakeTelegram();
+    const legacyRes = await sendUpdate(
+      state,
+      legacyFake.tg,
+      callbackUpdate(USER_A_TG, USER_A_NAME, legacyData)
+    );
+    expect(legacyRes.status).toBe(200);
+    expect(legacyFake.answered).toContain('ثبت شد ✅');
+    expect(state.plans).toHaveLength(1);
+    expect(state.plans[0]).toMatchObject({
+      user_id: 1,
+      title: 'گوشی',
+      provider: 'store',
+      plan_type: 'installment',
+      installment_count: 6,
+      default_amount: 1_000_000,
+    });
+    expect(state.installments).toHaveLength(6);
+    expect(state.installments.filter((i) => i.paid_at !== null && i.paid_at !== undefined)).toHaveLength(2);
+
+    const badFake = makeFakeTelegram();
+    const badRes = await sendUpdate(
+      state,
+      badFake.tg,
+      callbackUpdate(USER_B_TG, USER_B_NAME, 'qadd:v2:AAAA')
+    );
+    expect(badRes.status).toBe(200);
+    expect(badFake.answered).toContain('خطا در ثبت سریع.');
+    expect(state.plans).toHaveLength(1);
+    expect(JSON.stringify(badFake)).not.toContain('TEST-SECRET');
   });
 });

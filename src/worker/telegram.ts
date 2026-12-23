@@ -12,17 +12,39 @@ import {
   getTehranNow,
   gregorianToJalali,
 } from '../shared/jalali';
-import { formatToman, PROVIDER_TEMPLATES, toPersianDigits } from '../shared/persian';
+import { formatToman, toPersianDigits } from '../shared/persian';
+import {
+  parsePlanFromText,
+  shouldEscalateToAI,
+  validateExtractedDraft,
+  type ExtractedPlanDraft,
+} from '../shared/quick-parse';
 import type { AppEnv, DbRow } from '../shared/types';
+import {
+  extractPlanWithAI,
+  MAX_VOICE_BYTES,
+  MAX_VOICE_DURATION_SECONDS,
+  transcribeVoice,
+} from './ai';
 import { getInstallmentsForUser, upsertTelegramUser } from './db';
 import {
   buildPayInfoMessage,
   buildPayListMessage,
+  buildQuickAddPreviewMessage,
+  decodeQuickAddCallbackData,
+  encodeQuickAddCallbackData,
   parseQuickAddMessage,
   pickCompletionCongrats,
+  QUICK_ADD_V2_PREFIX,
   type PayInstallmentItem,
 } from './messages';
-import { createTelegramClient, type TelegramClient, type TelegramUserLike } from './telegram-api';
+import {
+  createTelegramClient,
+  downloadFile,
+  getFile,
+  type TelegramClient,
+  type TelegramUserLike,
+} from './telegram-api';
 
 export const PAY_LIST_LIMIT = 8;
 
@@ -56,10 +78,19 @@ export function getDisplayName(from?: TelegramUserLike): string {
   return [from.first_name, from.last_name].filter(Boolean).join(' ').trim() || from.username || 'کاربر قسطم';
 }
 
+interface TelegramMedia {
+  file_id: string;
+  duration?: number;
+  file_size?: number;
+  mime_type?: string;
+}
+
 interface TelegramMessage {
   chat: { id: number };
   from?: TelegramUserLike;
   text?: string;
+  voice?: TelegramMedia;
+  audio?: TelegramMedia;
 }
 
 interface TelegramCallbackQuery {
@@ -72,6 +103,135 @@ interface TelegramCallbackQuery {
 interface TelegramUpdate {
   callback_query?: TelegramCallbackQuery;
   message?: TelegramMessage;
+}
+
+async function sendQuickAddPreview(
+  tg: TelegramClient,
+  chatId: number,
+  draft: ExtractedPlanDraft,
+  opts?: { transcript?: string; paidCount?: number }
+): Promise<void> {
+  const paidCount = opts?.paidCount ?? 0;
+  const safePaid = Math.max(0, Math.min(paidCount, draft.installment_count - 1));
+  const isSimpleInstallment =
+    draft.plan_type === 'installment' &&
+    draft.interval_months === 1 &&
+    !draft.sayadi_id &&
+    !draft.recipient_name;
+
+  let callbackData: string | null = null;
+  if (isSimpleInstallment) {
+    const encoded = encodeURIComponent(
+      `${draft.provider}|${draft.installment_count}|${safePaid}|${draft.amount}|${draft.first_due_date}|${draft.title.slice(0, 20)}`
+    );
+    const legacy =
+      encoded.length <= 59
+        ? `qadd:${encoded}`
+        : `qadd:${encodeURIComponent(
+            `${draft.provider}|${draft.installment_count}|${safePaid}|${draft.amount}|${draft.first_due_date}|قسط`
+          )}`;
+    if (legacy.length <= 64) callbackData = legacy;
+  }
+  if (!callbackData) callbackData = encodeQuickAddCallbackData(draft, paidCount);
+  if (!callbackData) {
+    callbackData = encodeQuickAddCallbackData(
+      { ...draft, title: 'قسط', sayadi_id: undefined, recipient_name: undefined },
+      paidCount
+    );
+  }
+  if (!callbackData) {
+    await tg.sendMessage(chatId, 'متأسفانه ساخت پیش‌نمایش ناموفق بود. لطفاً دوباره تلاش کن.');
+    return;
+  }
+  const preview = buildQuickAddPreviewMessage({
+    draft,
+    transcript: opts?.transcript,
+    paidCount,
+  });
+  await tg.sendMessage(chatId, preview, {
+    inline_keyboard: [
+      [
+        { text: '✅ تایید و ثبت', callback_data: callbackData },
+        { text: '❌ لغو', callback_data: 'qcancel' },
+      ],
+    ],
+  });
+}
+
+async function handleVoiceMessage(
+  c: Context<AppEnv>,
+  tg: TelegramClient,
+  chatId: number,
+  media: TelegramMedia,
+  todayIso: string
+): Promise<void> {
+  const duration = typeof media.duration === 'number' ? media.duration : 0;
+  const declaredSize = typeof media.file_size === 'number' ? media.file_size : 0;
+
+  if (duration > MAX_VOICE_DURATION_SECONDS) {
+    await tg.sendMessage(
+      chatId,
+      `🎙️ ویس خیلی طولانیه! حداکثر ${toPersianDigits(MAX_VOICE_DURATION_SECONDS)} ثانیه مجازه؛ لطفاً کوتاه‌ترش کن یا پیام متنی بنویس.`
+    );
+    return;
+  }
+  if (declaredSize > MAX_VOICE_BYTES) {
+    await tg.sendMessage(
+      chatId,
+      '🎙️ حجم فایل صوتی بیشتر از ۲ مگابایته! لطفاً یه ویس کوتاه‌تر بفرست یا پیام متنی بنویس.'
+    );
+    return;
+  }
+
+  const fileInfo = await getFile(c.env.BOT_TOKEN, media.file_id);
+  if (!fileInfo || !fileInfo.file_path) {
+    await tg.sendMessage(
+      chatId,
+      'متأسفانه نتونستم فایل صوتی رو دریافت کنم. لطفاً دوباره تلاش کن یا پیام متنی بفرست.'
+    );
+    return;
+  }
+  if (typeof fileInfo.file_size === 'number' && fileInfo.file_size > MAX_VOICE_BYTES) {
+    await tg.sendMessage(
+      chatId,
+      '🎙️ حجم فایل صوتی بیشتر از ۲ مگابایته! لطفاً یه ویس کوتاه‌تر بفرست یا پیام متنی بنویس.'
+    );
+    return;
+  }
+
+  let audioBytes: Uint8Array;
+  try {
+    audioBytes = await downloadFile(c.env.BOT_TOKEN, fileInfo.file_path, MAX_VOICE_BYTES);
+  } catch (err) {
+    const tooLarge = err instanceof Error && err.message === 'Telegram file too large';
+    await tg.sendMessage(
+      chatId,
+      tooLarge
+        ? '🎙️ حجم فایل صوتی بیشتر از ۲ مگابایته! لطفاً یه ویس کوتاه‌تر بفرست یا پیام متنی بنویس.'
+        : 'متأسفانه نتونستم فایل صوتی رو دریافت کنم. لطفاً دوباره تلاش کن یا پیام متنی بفرست.'
+    );
+    return;
+  }
+
+  const transcript = await transcribeVoice(c.env.AI, audioBytes);
+  if (!transcript) {
+    await tg.sendMessage(
+      chatId,
+      '🎙️ نتونستم متن ویس رو تشخیص بدم. لطفاً واضح‌تر ویس بفرست یا پیام متنی بنویس.'
+    );
+    return;
+  }
+
+  const draft = await extractPlanWithAI(c.env.AI, transcript, todayIso);
+  if (!draft) {
+    await tg.sendMessage(
+      chatId,
+      `🎙️ متن ویس: ${transcript.slice(0, 300)}\n\nنتونستم اطلاعات قسط رو ازش دربیارم. لطفاً با ذکر مبلغ و تعداد اقساط به‌صورت متنی بنویس.`
+    );
+    return;
+  }
+
+  await sendQuickAddPreview(tg, chatId, draft, { transcript });
 }
 
 export async function handleTelegramWebhook(
@@ -211,41 +371,98 @@ export async function handleTelegramWebhook(
 
     if (data.startsWith('qadd:')) {
       try {
-        const raw2 = decodeURIComponent(data.slice('qadd:'.length));
-        const [provider, countStr, paidStr, amountStr, nextDueDate, ...titleParts] = raw2.split('|');
-        const title = titleParts.join('|') || 'قسط جدید';
-        const count = Number(countStr);
-        const paidCount = Number(paidStr);
-        const amount = Number(amountStr);
-        if (
-          !Number.isInteger(count) ||
-          count < 1 ||
-          !Number.isInteger(paidCount) ||
-          paidCount < 0 ||
-          paidCount >= count ||
-          !Number.isInteger(amount) ||
-          amount <= 0
-        ) {
-          throw new Error('Invalid quickadd');
+        let draft: ExtractedPlanDraft | null = null;
+        let paidCount = 0;
+        if (data.startsWith(QUICK_ADD_V2_PREFIX)) {
+          const decoded = decodeQuickAddCallbackData(data);
+          if (!decoded) throw new Error('Invalid quickadd');
+          draft = decoded.draft;
+          paidCount = decoded.paidCount;
+        } else {
+          const raw2 = decodeURIComponent(data.slice('qadd:'.length));
+          const [provider, countStr, paidStr, amountStr, nextDueDate, ...titleParts] = raw2.split('|');
+          const title = titleParts.join('|') || 'قسط جدید';
+          const count = Number(countStr);
+          const paid = Number(paidStr);
+          const amount = Number(amountStr);
+          if (
+            !Number.isInteger(count) ||
+            count < 1 ||
+            count > 120 ||
+            !Number.isInteger(paid) ||
+            paid < 0 ||
+            paid >= count ||
+            !Number.isInteger(amount) ||
+            amount <= 0
+          ) {
+            throw new Error('Invalid quickadd');
+          }
+          draft = validateExtractedDraft(
+            {
+              title,
+              plan_type: 'installment',
+              provider,
+              amount,
+              installment_count: count,
+              first_due_date: nextDueDate,
+              interval_months: 1,
+            },
+            tehran.isoDate
+          );
+          if (!draft) throw new Error('Invalid quickadd');
+          paidCount = paid;
         }
+        const count = draft.installment_count;
+        const safePaid = Math.max(0, Math.min(paidCount, count - 1));
         const generated = generateInProgressInstallments({
-          nextDueIso: nextDueDate,
+          nextDueIso: draft.first_due_date,
           totalCount: count,
-          paidCount,
-          intervalMonths: 1,
+          paidCount: safePaid,
+          intervalMonths: draft.interval_months,
         });
-        const planRes = await c.env.DB.prepare(
-          `INSERT INTO plans (user_id, title, provider, installment_count, first_due_date, interval_months, default_amount, note)
-           VALUES (?, ?, ?, ?, ?, 1, ?, '')`
-        )
-          .bind(user2.id, title, provider, count, generated.firstDueDate, amount)
-          .run();
+        const isSimplePlan =
+          draft.plan_type === 'installment' &&
+          draft.interval_months === 1 &&
+          !draft.sayadi_id &&
+          !draft.recipient_name;
+        const planRes = isSimplePlan
+          ? await c.env.DB.prepare(
+              `INSERT INTO plans (user_id, title, provider, installment_count, first_due_date, interval_months, default_amount, note)
+               VALUES (?, ?, ?, ?, ?, 1, ?, '')`
+            )
+              .bind(
+                user2.id,
+                draft.title,
+                draft.provider,
+                count,
+                generated.firstDueDate,
+                draft.amount
+              )
+              .run()
+          : await c.env.DB.prepare(
+              `INSERT INTO plans (user_id, title, provider, plan_type, sayadi_id, recipient_name, payment_info,
+                                  installment_count, first_due_date, interval_months, default_amount, note)
+               VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, '')`
+            )
+              .bind(
+                user2.id,
+                draft.title,
+                draft.provider,
+                draft.plan_type,
+                draft.sayadi_id ?? '',
+                draft.recipient_name ?? '',
+                count,
+                generated.firstDueDate,
+                draft.interval_months,
+                draft.amount
+              )
+              .run();
         const planId = Number(planRes.meta.last_row_id);
         const stmts = generated.all.map((slot) =>
           c.env.DB.prepare('INSERT INTO installments (plan_id, due_date, amount, paid_at) VALUES (?, ?, ?, ?)').bind(
             planId,
             slot.due_date,
-            amount,
+            draft.amount,
             slot.paid_at
           )
         );
@@ -257,8 +474,8 @@ export async function handleTelegramWebhook(
           await tg.editMessageText(
             cq.message.chat.id,
             cq.message.message_id,
-            `✅ پلن «${title}» (${toPersianDigits(count)} قسط ${formatToman(amount)}${
-              paidCount > 0 ? `، ${toPersianDigits(paidCount)} تا پرداخت‌شده` : ''
+            `✅ پلن «${draft.title}» (${toPersianDigits(count)} قسط ${formatToman(draft.amount)}${
+              safePaid > 0 ? `، ${toPersianDigits(safePaid)} تا پرداخت‌شده` : ''
             }) با موفقیت ثبت شد!`
           );
         }
@@ -281,7 +498,7 @@ export async function handleTelegramWebhook(
   }
 
   const msg = update.message;
-  if (!msg || !msg.from || !msg.text) {
+  if (!msg || !msg.from) {
     return c.json({ ok: true });
   }
   const user = await upsertTelegramUser(c.env.DB, {
@@ -289,6 +506,14 @@ export async function handleTelegramWebhook(
     chatId: msg.chat.id,
     name: getDisplayName(msg.from),
   });
+  const media = msg.voice ?? msg.audio;
+  if (media) {
+    await handleVoiceMessage(c, tg, msg.chat.id, media, tehran.isoDate);
+    return c.json({ ok: true });
+  }
+  if (!msg.text) {
+    return c.json({ ok: true });
+  }
   const text = msg.text.trim();
   const cmd = text.split(/\s+/)[0].toLowerCase();
 
@@ -304,7 +529,8 @@ export async function handleTelegramWebhook(
 /pay — قسط‌های پرداخت‌نشده و اطلاعات پرداخت
 /link — لینک ورود به نسخه PWA بیرون تلگرام
 
-یا یه پیام ساده بفرست مثل: «گوشی ۱۲ ماهه ماهی ۳ میلیون از اول آذر»`,
+یا یه پیام ساده بفرست مثل: «گوشی ۱۲ ماهه ماهی ۳ میلیون از اول آذر»
+🎙️ ویس بفرست یا پیامک بانکی رو فوروارد کن؛ پیش‌نمایش می‌فرستم و فقط بعد از تایید تو ثبت می‌شه.`,
       {
         inline_keyboard: [[{ text: '📱 باز کردن قسطم', web_app: { url: appUrl } }]],
       }
@@ -416,49 +642,46 @@ ${loginUrl}
     return c.json({ ok: true });
   }
 
-  const parsed = parseQuickAddMessage(text, tehran.isoDate);
-  if (parsed) {
-    const providerLabel = PROVIDER_TEMPLATES[parsed.provider].label;
-    const encoded = encodeURIComponent(
-      `${parsed.provider}|${parsed.count}|${parsed.paidCount}|${parsed.amount}|${parsed.nextDueDate}|${parsed.title.slice(0, 20)}`
-    );
-    const safeData =
-      encoded.length <= 59
-        ? `qadd:${encoded}`
-        : `qadd:${encodeURIComponent(
-            `${parsed.provider}|${parsed.count}|${parsed.paidCount}|${parsed.amount}|${parsed.nextDueDate}|قسط`
-          )}`;
-    const paidLine =
-      parsed.paidCount > 0
-        ? `
-پرداخت‌شده قبلی: ${toPersianDigits(parsed.paidCount)} قسط (${toPersianDigits(parsed.count - parsed.paidCount)} قسط مانده)`
-        : '';
-    await tg.sendMessage(
-      msg.chat.id,
-      `✨ پیش‌نمایش ثبت سریع:
-
-عنوان: ${parsed.title}
-نوع: ${providerLabel}
-تعداد کل: ${toPersianDigits(parsed.count)} قسط${paidLine}
-مبلغ هر قسط: ${formatToman(parsed.amount)}
-${parsed.paidCount > 0 ? 'قسط بعدی' : 'اولین سررسید'}: ${formatJalaliDate(parsed.nextDueDate, 'long')}
-
-تایید می‌کنی؟`,
+  const legacy = parseQuickAddMessage(text, tehran.isoDate);
+  let draft = parsePlanFromText(text, tehran.isoDate);
+  let paidCount = 0;
+  if (!draft && legacy) {
+    draft = validateExtractedDraft(
       {
-        inline_keyboard: [
-          [
-            { text: '✅ تایید و ثبت', callback_data: safeData },
-            { text: '❌ ولش کن', callback_data: 'qcancel' },
-          ],
-        ],
-      }
+        title: legacy.title,
+        plan_type: 'installment',
+        provider: legacy.provider,
+        amount: legacy.amount,
+        installment_count: legacy.count,
+        first_due_date: legacy.nextDueDate,
+        interval_months: 1,
+      },
+      tehran.isoDate
     );
+  }
+  if (
+    draft &&
+    legacy &&
+    legacy.amount === draft.amount &&
+    legacy.count === draft.installment_count &&
+    legacy.nextDueDate === draft.first_due_date
+  ) {
+    paidCount = legacy.paidCount;
+  }
+
+  if (c.env.AI && shouldEscalateToAI(text, draft)) {
+    const aiDraft = await extractPlanWithAI(c.env.AI, text, tehran.isoDate);
+    if (aiDraft) draft = aiDraft;
+  }
+
+  if (draft) {
+    await sendQuickAddPreview(tg, msg.chat.id, draft, { paidCount });
     return c.json({ ok: true });
   }
 
   await tg.sendMessage(
     msg.chat.id,
-    'متوجه نشدم 😅 می‌تونی از دستورهای /month، /next، /pay، /link استفاده کنی یا مثل این بنویسی:\n«گوشی ۱۲ ماهه ماهی ۳ میلیون از اول آذر»'
+    'متوجه نشدم 😅 می‌تونی از دستورهای /month، /next، /pay، /link استفاده کنی، ویس بفرست، پیامک بانکی رو فوروارد کن یا مثل این بنویسی:\n«گوشی ۱۲ ماهه ماهی ۳ میلیون از اول آذر»'
   );
   return c.json({ ok: true });
 }
