@@ -28,6 +28,7 @@ interface TgState {
   users: Row[];
   plans: Row[];
   installments: Row[];
+  plan_shares?: Row[];
 }
 
 function joinedRow(inst: Row, plan: Row): Row {
@@ -38,6 +39,8 @@ function joinedRow(inst: Row, plan: Row): Row {
     amount: inst.amount,
     paid_at: inst.paid_at ?? null,
     snoozed_until: inst.snoozed_until ?? null,
+    receipt_note: inst.receipt_note ?? '',
+    receipt_file_id: inst.receipt_file_id ?? null,
     plan_title: plan.title,
     provider: plan.provider,
     archived: plan.archived ?? 0,
@@ -64,6 +67,47 @@ class FakeTelegramD1 {
         const user = this.state.users.find((u) => Number(u.id) === Number(params[0]));
         return user ? [{ ...user }] : [];
       }
+      if (normalized === 'SELECT * FROM plans WHERE id = ?') {
+        const plan = this.state.plans.find((p) => Number(p.id) === Number(params[0]));
+        return plan ? [{ ...plan }] : [];
+      }
+      if (normalized === 'SELECT * FROM plan_shares WHERE plan_id = ? AND member_user_id = ?') {
+        const share = (this.state.plan_shares ?? []).find(
+          (s) =>
+            Number(s.plan_id) === Number(params[0]) &&
+            s.member_user_id !== null &&
+            s.member_user_id !== undefined &&
+            Number(s.member_user_id) === Number(params[1])
+        );
+        return share ? [{ ...share }] : [];
+      }
+      if (
+        normalized.includes('FROM installments i') &&
+        normalized.includes('INNER JOIN plans p ON p.id = i.plan_id') &&
+        normalized.includes("ps.role = 'editor'")
+      ) {
+        const userId = Number(params[0]);
+        const shares = this.state.plan_shares ?? [];
+        return this.state.installments
+          .flatMap((inst) => {
+            const plan = this.state.plans.find((p) => Number(p.id) === Number(inst.plan_id));
+            if (!plan || Number(plan.archived ?? 0) !== 0) return [];
+            const owned = Number(plan.user_id) === userId;
+            const editor = shares.some(
+              (s) =>
+                Number(s.plan_id) === Number(plan.id) &&
+                s.member_user_id !== null &&
+                s.member_user_id !== undefined &&
+                Number(s.member_user_id) === userId &&
+                s.role === 'editor'
+            );
+            if (!owned && !editor) return [];
+            return [joinedRow(inst, plan)];
+          })
+          .sort(
+            (a, b) => String(a.due_date).localeCompare(String(b.due_date)) || Number(a.id) - Number(b.id)
+          );
+      }
       if (
         normalized.includes('FROM installments i') &&
         normalized.includes('INNER JOIN plans p ON p.id = i.plan_id') &&
@@ -75,6 +119,18 @@ class FakeTelegramD1 {
         if (!inst) return [];
         const plan = this.state.plans.find((p) => Number(p.id) === Number(inst.plan_id));
         if (!plan || Number(plan.user_id) !== userId) return [];
+        return [joinedRow(inst, plan)];
+      }
+      if (
+        normalized.includes('FROM installments i') &&
+        normalized.includes('INNER JOIN plans p ON p.id = i.plan_id') &&
+        normalized.endsWith('WHERE i.id = ?')
+      ) {
+        const instId = Number(params[0]);
+        const inst = this.state.installments.find((i) => Number(i.id) === instId);
+        if (!inst) return [];
+        const plan = this.state.plans.find((p) => Number(p.id) === Number(inst.plan_id));
+        if (!plan) return [];
         return [joinedRow(inst, plan)];
       }
       if (
@@ -133,6 +189,19 @@ class FakeTelegramD1 {
         const inst = this.state.installments.find((i) => Number(i.id) === Number(params[1]));
         if (!inst) return 0;
         inst.snoozed_until = params[0];
+        return 1;
+      }
+      if (normalized === 'UPDATE installments SET receipt_file_id = ? WHERE id = ?') {
+        const inst = this.state.installments.find((i) => Number(i.id) === Number(params[1]));
+        if (!inst) return 0;
+        inst.receipt_file_id = params[0];
+        return 1;
+      }
+      if (normalized === 'UPDATE installments SET receipt_file_id = ?, receipt_note = ? WHERE id = ?') {
+        const inst = this.state.installments.find((i) => Number(i.id) === Number(params[2]));
+        if (!inst) return 0;
+        inst.receipt_file_id = params[0];
+        inst.receipt_note = params[1];
         return 1;
       }
       if (normalized.startsWith('INSERT INTO plans')) {
@@ -368,15 +437,52 @@ function callbackUpdate(
   telegramId: number,
   name: string,
   data: string,
-  messageId = 42
+  messageId = 42,
+  replyToMessage?: unknown
 ) {
   return {
     callback_query: {
       id: `cb-${data}-${telegramId}`,
       from: { id: telegramId, first_name: name },
       data,
-      message: { chat: { id: telegramId }, message_id: messageId },
+      message: {
+        chat: { id: telegramId },
+        message_id: messageId,
+        ...(replyToMessage ? { reply_to_message: replyToMessage } : {}),
+      },
     },
+  };
+}
+
+function photoUpdate(
+  telegramId: number,
+  name: string,
+  photo: Array<{ file_id: string; width?: number; height?: number; file_size?: number }>,
+  caption?: string,
+  messageId = 77
+) {
+  return {
+    message: {
+      message_id: messageId,
+      chat: { id: telegramId },
+      from: { id: telegramId, first_name: name },
+      photo,
+      ...(caption !== undefined ? { caption } : {}),
+    },
+  };
+}
+
+function photoReplyMessage(
+  telegramId: number,
+  photo: Array<{ file_id: string; width?: number; height?: number; file_size?: number }>,
+  caption?: string
+) {
+  return {
+    message_id: 77,
+    chat: { id: telegramId },
+    from: { id: telegramId, first_name: 'کاربر' },
+    photo,
+    ...(caption !== undefined ? { caption } : {}),
   };
 }
 
@@ -903,5 +1009,208 @@ describe('Telegram forwarded bank-SMS quick-add', () => {
     expect(badFake.answered).toContain('خطا در ثبت سریع.');
     expect(state.plans).toHaveLength(1);
     expect(JSON.stringify(badFake)).not.toContain('TEST-SECRET');
+  });
+});
+
+describe('Telegram photo receipt attachment', () => {
+  const SMALL = { file_id: 'photo-small', width: 90, height: 90, file_size: 1000 };
+  const LARGE = { file_id: 'photo-large', width: 1280, height: 960, file_size: 50_000 };
+
+  it('attaches directly when caption references own/editable installment with #id (highest-resolution photo)', async () => {
+    const state: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME)],
+      plans: [makePlan(10, 1, 'گوشی موبایل')],
+      installments: [makeInst(101, 10, '2026-12-22')],
+    };
+    const fake = makeFakeTelegram();
+    const res = await sendUpdate(
+      state,
+      fake.tg,
+      photoUpdate(USER_A_TG, USER_A_NAME, [SMALL, LARGE], '#۱۰۱ کد پیگیری ۱۲۳')
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ ok: true });
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0].text).toContain('پیوست');
+    expect(state.installments[0].receipt_file_id).toBe('photo-large');
+    expect(state.installments[0].receipt_note).toBe('#۱۰۱ کد پیگیری ۱۲۳');
+  });
+
+  it('rejects foreign and viewer #id targets with zero DB mutation (falls back to safe picker)', async () => {
+    for (const shares of [
+      [],
+      [{ id: 1, plan_id: 10, member_user_id: 2, role: 'viewer', share_ratio: 0.5, member_label: 'viewer' }],
+    ]) {
+      const state: TgState = {
+        users: [makeUser(1, USER_A_TG, USER_A_NAME), makeUser(2, USER_B_TG, USER_B_NAME)],
+        plans: [makePlan(10, 1, 'پلن کاربر اول')],
+        installments: [makeInst(101, 10, '2026-12-22')],
+        plan_shares: shares,
+      };
+      const fake = makeFakeTelegram();
+      const res = await sendUpdate(
+        state,
+        fake.tg,
+        photoUpdate(USER_B_TG, USER_B_NAME, [SMALL, LARGE], '#101 تلاش غیرمجاز')
+      );
+      expect(res.status).toBe(200);
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0].text).toContain('قسط قابل‌ویرایشی');
+      expect(fake.sent[0].replyMarkup).toBeUndefined();
+      expect(state.installments[0].receipt_file_id).toBeNull();
+      expect(state.installments[0].receipt_note).toBe('');
+    }
+  });
+
+  it('shows an inline picker replied to the photo and attaches only from verified reply_to_message.photo', async () => {
+    const state: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME)],
+      plans: [makePlan(10, 1, 'گوشی موبایل')],
+      installments: [
+        makeInst(101, 10, '2026-12-22'),
+        makeInst(102, 10, '2026-11-22', { paid_at: '2026-12-01T10:00:00.000Z' }),
+      ],
+    };
+    const fake = makeFakeTelegram();
+    const res = await sendUpdate(
+      state,
+      fake.tg,
+      photoUpdate(USER_A_TG, USER_A_NAME, [SMALL, LARGE], 'کد پیگیری ۴۵۶', 77)
+    );
+    expect(res.status).toBe(200);
+    expect(fake.sent).toHaveLength(1);
+    const picker = fake.sent[0];
+    expect(picker.text).toContain('کدام قسط');
+    expect(picker.options?.reply_to_message_id).toBe(77);
+    const keyboard = picker.replyMarkup?.inline_keyboard ?? [];
+    expect(keyboard).toHaveLength(2);
+    expect(keyboard.map((row) => row[0].callback_data)).toEqual(['rcpt:101', 'rcpt:102']);
+    // No mutation until the user picks an installment.
+    expect(state.installments[0].receipt_file_id).toBeNull();
+    expect(state.installments[1].receipt_file_id).toBeNull();
+
+    const cbFake = makeFakeTelegram();
+    const cbRes = await sendUpdate(
+      state,
+      cbFake.tg,
+      callbackUpdate(
+        USER_A_TG,
+        USER_A_NAME,
+        'rcpt:101',
+        99,
+        photoReplyMessage(USER_A_TG, [SMALL, LARGE], 'کد پیگیری ۴۵۶')
+      )
+    );
+    expect(cbRes.status).toBe(200);
+    expect(cbFake.answered.some((t) => t.includes('پیوست'))).toBe(true);
+    expect(cbFake.edits).toHaveLength(1);
+    expect(cbFake.edits[0].text).toContain('پیوست');
+    expect(state.installments[0].receipt_file_id).toBe('photo-large');
+    expect(state.installments[0].receipt_note).toBe('کد پیگیری ۴۵۶');
+    expect(state.installments[1].receipt_file_id).toBeNull();
+
+    // Missing reply photo: safe rejection, no arbitrary file_id accepted.
+    const noPhotoFake = makeFakeTelegram();
+    await sendUpdate(state, noPhotoFake.tg, callbackUpdate(USER_A_TG, USER_A_NAME, 'rcpt:102'));
+    expect(noPhotoFake.answered.some((t) => t.includes('عکس رسید پیدا نشد'))).toBe(true);
+    expect(state.installments[1].receipt_file_id).toBeNull();
+
+    const noPhotoInReplyFake = makeFakeTelegram();
+    await sendUpdate(
+      state,
+      noPhotoInReplyFake.tg,
+      callbackUpdate(USER_A_TG, USER_A_NAME, 'rcpt:102', 99, {
+        message_id: 77,
+        chat: { id: USER_A_TG },
+        caption: 'no photo',
+      })
+    );
+    expect(noPhotoInReplyFake.answered.some((t) => t.includes('عکس رسید پیدا نشد'))).toBe(true);
+    expect(state.installments[1].receipt_file_id).toBeNull();
+
+    // Malformed callback payload cannot smuggle a file_id.
+    const badFake = makeFakeTelegram();
+    await sendUpdate(
+      state,
+      badFake.tg,
+      callbackUpdate(
+        USER_A_TG,
+        USER_A_NAME,
+        'rcpt:102:forged-file-id',
+        99,
+        photoReplyMessage(USER_A_TG, [LARGE], '')
+      )
+    );
+    expect(badFake.answered).toContain('شناسه نامعتبر است.');
+    expect(state.installments[1].receipt_file_id).toBeNull();
+  });
+
+  it('allows editor callbacks and rejects viewer/foreign callbacks with zero mutation', async () => {
+    const editorState: TgState = {
+      users: [makeUser(1, USER_A_TG, USER_A_NAME), makeUser(2, USER_B_TG, USER_B_NAME)],
+      plans: [makePlan(10, 1, 'پلن اشتراکی ادیتور')],
+      installments: [makeInst(101, 10, '2026-12-22')],
+      plan_shares: [
+        { id: 1, plan_id: 10, member_user_id: 2, role: 'editor', share_ratio: 0.5, member_label: 'editor' },
+      ],
+    };
+    const pickerFake = makeFakeTelegram();
+    await sendUpdate(
+      editorState,
+      pickerFake.tg,
+      photoUpdate(USER_B_TG, USER_B_NAME, [SMALL, LARGE], 'رسید')
+    );
+    expect(pickerFake.sent[0].replyMarkup?.inline_keyboard[0][0].callback_data).toBe('rcpt:101');
+
+    const editorFake = makeFakeTelegram();
+    const editorRes = await sendUpdate(
+      editorState,
+      editorFake.tg,
+      callbackUpdate(
+        USER_B_TG,
+        USER_B_NAME,
+        'rcpt:101',
+        88,
+        photoReplyMessage(USER_B_TG, [SMALL, LARGE], '')
+      )
+    );
+    expect(editorRes.status).toBe(200);
+    expect(editorFake.answered.some((t) => t.includes('پیوست'))).toBe(true);
+    expect(editorState.installments[0].receipt_file_id).toBe('photo-large');
+    expect(editorState.installments[0].receipt_note).toBe('');
+
+    for (const share of [
+      { id: 2, plan_id: 10, member_user_id: 3, role: 'viewer', share_ratio: 0.5, member_label: 'viewer' },
+      null,
+    ]) {
+      const state: TgState = {
+        users: [
+          makeUser(1, USER_A_TG, USER_A_NAME),
+          makeUser(3, USER_B_TG, USER_B_NAME),
+          makeUser(4, 3004, 'کاربر چهار'),
+        ],
+        plans: [makePlan(10, 1, 'پلن محافظت‌شده')],
+        installments: [makeInst(101, 10, '2026-12-22')],
+        plan_shares: share ? [share] : [],
+      };
+      const target = share ? USER_B_TG : 3004;
+      const fake = makeFakeTelegram();
+      const res = await sendUpdate(
+        state,
+        fake.tg,
+        callbackUpdate(
+          target,
+          share ? USER_B_NAME : 'کاربر چهار',
+          'rcpt:101',
+          88,
+          photoReplyMessage(target, [LARGE], 'دستکاری')
+        )
+      );
+      expect(res.status).toBe(200);
+      expect(fake.answered).toContain('قسط پیدا نشد.');
+      expect(fake.edits).toHaveLength(0);
+      expect(state.installments[0].receipt_file_id).toBeNull();
+      expect(state.installments[0].receipt_note).toBe('');
+    }
   });
 });

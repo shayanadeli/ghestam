@@ -42,11 +42,11 @@ Every failed `/api/*` request returns a JSON object with **at least** these two 
 | 401 | `UNAUTHORIZED` | No valid session (missing/expired/revoked Bearer token or cookie) |
 | 401 | `INVALID_TELEGRAM_AUTH` | `X-Telegram-Init-Data` is invalid or expired |
 | 401 | `INVALID_CREDENTIALS` | Login token / auth token in `POST /api/auth/token` is unknown, used, or expired |
-| 403 | `FORBIDDEN` | Webhook secret mismatch |
+| 403 | `FORBIDDEN` | Webhook secret mismatch, or authenticated caller's plan role lacks permission (e.g. `viewer` trying to mutate, member trying to manage shares) |
 | 403 | `PIN_REQUIRED` | A `current_pin` is required because a PIN is already set |
 | 403 | `PIN_INVALID` | Supplied `current_pin` (or `pin` on DELETE) is wrong |
-| 404 | `NOT_FOUND` | Resource does not exist or is not owned by the caller |
-| 409 | `CONFLICT` | State conflict (reserved for Phase 2+) |
+| 404 | `NOT_FOUND` | Resource does not exist, is unrelated to the caller (stranger), or the actor has no relationship to the plan/installment/share |
+| 409 | `CONFLICT` | State conflict (e.g. invite already claimed by another user, owner self-joining own share, duplicate membership on the same plan) |
 | 429 | `TOO_MANY_ATTEMPTS` | Reserved for Phase 2 PIN/rate-limit hardening |
 | 500 | `INTERNAL_ERROR` | Unexpected server error (never leaks stack traces) |
 
@@ -176,7 +176,10 @@ already-revoked/unknown token returns `401 UNAUTHORIZED`.
   "default_amount": 3000000,
   "note": "",
   "archived": false,
-  "created_at": "2026-12-03T00:47:23.000Z"
+  "created_at": "2026-12-03T00:47:23.000Z",
+  "access_role": "owner",
+  "share_ratio": 1,
+  "owner_name": "کاربر قسطم"
 }
 ```
 
@@ -189,6 +192,11 @@ already-revoked/unknown token returns `401 UNAUTHORIZED`.
 - `recipient_name`: string, trimmed, 0–120 chars (default `""`).
 - `payment_info`: string, trimmed, 0–500 chars, newlines preserved (card number / sheba / account holder) (default `""`).
 - `archived`: boolean. `first_due_date`: earliest installment due date (`YYYY-MM-DD`).
+- **Shared-plan additive fields (v2 Phase 4):**
+  - `access_role`: `"owner" | "editor" | "viewer"`. Defaults to `"owner"` for plans owned by the caller; `"editor"` or `"viewer"` for accepted shared plans.
+  - `share_ratio`: number in `[0, 1]`; `1` for owned plans, the member's `share_ratio` for shared plans.
+  - `owner_name`: string; present on shared plans (owner's display name), omitted on owned plans.
+  - Raw `share_token` values are **never** included in `Plan` objects.
 
 ### 3.3 `Installment`
 
@@ -210,18 +218,38 @@ already-revoked/unknown token returns `401 UNAUTHORIZED`.
 
 - `paid_at`, `snoozed_until`: ISO timestamp string or `null`.
 - `snoozed_until` is compared against Tehran local date (`YYYY-MM-DD`) in reminder logic (existing behavior).
-- `receipt_note`: string (default `""`); `receipt_file_id`: string or `null` (Telegram photo `file_id`; populated in Phase 4).
+- `receipt_note`: string (default `""`); `receipt_file_id`: string or `null` (Telegram photo `file_id`; attachable by sending a Telegram photo as described in §5.6.2). `receipt_file_id !== null` is the receipt-attached indicator.
+- `has_receipt` (additive, read-only on REST responses): boolean derived as `receipt_file_id !== null`.
 - Ordered by `due_date ASC, id ASC`.
 
-### 3.4 `PlanShare` (table created in `0004`; REST endpoints land in Phase 4)
+### 3.4 `PlanShare`
 
-DB table `plan_shares`: `id`, `plan_id`, `share_token` (unique), `member_user_id` (nullable), `member_label`,
-`share_ratio` (real, default 0.5), `role` (`viewer | editor`), `created_at`. No REST endpoints in Phase 1.
+DB table `plan_shares`: `id`, `plan_id`, `share_token` (unique, URL-safe random), `member_user_id` (nullable), `member_label`, `share_ratio` (real, `CHECK (share_ratio >= 0 AND share_ratio <= 1)`, default 0.5), `role` (`viewer | editor`), `created_at`. Partial unique index `idx_plan_shares_plan_member` on `(plan_id, member_user_id) WHERE member_user_id IS NOT NULL` prevents duplicate membership per plan.
+
+```json
+{
+  "id": 7,
+  "plan_id": 12,
+  "share_token": "…only for owner…",
+  "share_url": "https://example.workers.dev/share/…only for owner…",
+  "member_user_id": 2,
+  "member_name": "نام عضو",
+  "member_label": "همکار",
+  "share_ratio": 0.5,
+  "role": "editor",
+  "created_at": "2026-12-23T08:30:00.000Z"
+}
+```
+
+- `share_token` is an invite secret. It is returned **only** in the owner's `POST /api/plans/:id/shares` and `GET /api/plans/:id/shares` responses. It and `share_url` are omitted for `editor` share listings and from `/api/shares/:token/accept` responses.
+- `member_user_id` is `null` until claimed; `member_name` comes from `users.name` once accepted.
+- Roles are strictly `owner` (plan creator) | `editor` (read/write plan + installments, list shares without tokens) | `viewer` (read-only).
 
 ### 3.5 `Backup`
 
 `GET /api/backup/export` returns `version: 2`, `exported_at`, `settings`, `plans[]` (each plan includes its v2 fields and
-`installments[]` with `due_date`, `amount`, `paid_at`, `receipt_note`, `receipt_file_id`). `POST /api/backup/import`
+`installments[]` with `due_date`, `amount`, `paid_at`, `receipt_note`, `receipt_file_id`). **Only plans owned by the caller**
+are exported (accepted shared plans are excluded). `POST /api/backup/import`
 requires `version: 1` or `2` (missing/other → 400 `VALIDATION_ERROR`); missing v2 fields fall back to defaults
 (`plan_type: "installment"`, `""` strings, `receipt_file_id: null`). Import remains additive (never deletes existing
 data). The entire payload is validated before any write: every plan and installment row must be valid (strict
@@ -253,12 +281,17 @@ failures leave the database unchanged; writes use compensating cleanup so a writ
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/me` | ✔ | Current user + `devAuthBypass` |
-| GET | `/api/plans` | ✔ | All plans + installments of the user |
+| GET | `/api/plans` | ✔ | Plans (owned + accepted shared) and their installments |
+| GET | `/api/plans/:id` | ✔ | Single plan + installments (owner, editor or viewer) |
 | GET | `/api/analytics` | ✔ | Shared financial intelligence: monthly load, debt freedom, relief milestones |
 | POST | `/api/plans` | ✔ | Create plan |
-| PATCH | `/api/plans/:id` | ✔ | Update plan (incl. v2 fields) |
-| DELETE | `/api/plans/:id` | ✔ | Delete plan (cascades installments) |
-| PATCH | `/api/installments/:id` | ✔ | Mark paid/unpaid, change amount/due date, receipt fields |
+| PATCH | `/api/plans/:id` | ✔ | Update plan (owner/editor) |
+| DELETE | `/api/plans/:id` | ✔ | Delete plan (owner only; cascades installments and shares) |
+| POST | `/api/plans/:id/shares` | ✔ | Create share invite (owner only) |
+| GET | `/api/plans/:id/shares` | ✔ | List shares (owner sees tokens; editor sees stripped rows; viewer `403`) |
+| DELETE | `/api/plans/:id/shares/:shareId` | ✔ | Revoke share (owner only) |
+| POST | `/api/shares/:token/accept` | ✔ | Accept a share invite as the authenticated user |
+| PATCH | `/api/installments/:id` | ✔ | Mark paid/unpaid, change amount/due date, receipt fields (owner/editor) |
 | PATCH | `/api/settings` | ✔ | Theme, color mode, name, income, reminders |
 | POST | `/api/settings/pin` | ✔ | Set / change privacy PIN |
 | DELETE | `/api/settings/pin` | ✔ | Remove privacy PIN |
@@ -277,8 +310,15 @@ failures leave the database unchanged; writes use compensating cleanup so a writ
 `200 { "user": User, "devAuthBypass": boolean }`.
 
 ### 5.2 `GET /api/plans`
-`200 { "plans": Plan[], "installments": Installment[] }` — plans ordered `archived ASC, created_at DESC, id DESC`;
-installments across all plans of the user.
+`200 { "plans": Plan[], "installments": Installment[] }` — accessible plans (owned plus accepted shared plans) ordered
+`archived ASC, created_at DESC, id DESC`; installments across all accessible plans. Owned plans carry
+`access_role: "owner", share_ratio: 1`; shared plans carry their `access_role`, `share_ratio` and `owner_name`.
+Raw `share_token` values are never included.
+
+### 5.2.1 `GET /api/plans/:id`
+`200 { "plan": Plan, "plans": [Plan], "installments": Installment[] }` for any plan the caller owns or has accepted.
+Shared plans include `access_role` (`editor`/`viewer`), `share_ratio`, `owner_name`. Unknown, unrelated or revoked plans →
+`404 NOT_FOUND`. Invalid `:id` → `400 VALIDATION_ERROR`. Every response is `Cache-Control: no-store`.
 
 ### 5.3 `POST /api/plans`
 
@@ -321,13 +361,15 @@ Request fields:
 | `recipient_name` | string ≤ 120 (empty string clears) |
 | `payment_info` | string ≤ 500 (empty string clears) |
 
-`200 { "plans": Plan[], "installments": Installment[] }`. Invalid `:id` → 400; not found / not owned → 404 `NOT_FOUND`.
-Body must be a JSON object (malformed JSON / `null` / arrays → 400 `VALIDATION_ERROR`). Scalar fields with wrong type
+`200 { "plans": Plan[], "installments": Installment[] }` (accessible lists). Invalid `:id` → 400; not found / unrelated →
+404 `NOT_FOUND`; caller role `viewer` → `403 FORBIDDEN`. Owners and `editor` members may patch. Body must be a JSON object (malformed JSON / `null` / arrays → 400 `VALIDATION_ERROR`). Scalar fields with wrong type
 (including empty/non-string `title`, non-string `note`, non-boolean `archived`) → 400; unknown top-level fields are
 ignored (legacy parity), and unknown `provider` values are ignored as noted above.
 
 ### 5.5 `DELETE /api/plans/:id`
-`200 { "plans": Plan[], "installments": Installment[] }`; 404 if not owned. (Installments cascade via FK.)
+`200 { "plans": Plan[], "installments": Installment[] }`; `404` if not found / unrelated, `403 FORBIDDEN` for non-owner
+members. Only the owner may delete. Installments and `plan_shares` rows are removed together; all shared access is
+immediately revoked.
 
 ### 5.6 `PATCH /api/installments/:id`
 
@@ -339,9 +381,65 @@ ignored (legacy parity), and unknown `provider` values are ignored as noted abov
 | `receipt_note` | string, trimmed, ≤ 500 chars (`""` clears) |
 | `receipt_file_id` | string ≤ 256 chars, or `null` to clear |
 
-`200 { "plans", "installments", "planCompleted": boolean, "completedPlanTitle": string | null }`.
-Validation errors → 400 `VALIDATION_ERROR`; not found/not owned → 404 `NOT_FOUND`. Body must be a JSON object
+`200 { "plans": Plan[], "installments": Installment[] (accessible lists), "planCompleted": boolean, "completedPlanTitle": string | null }`.
+Validation errors → 400 `VALIDATION_ERROR`; not found/unrelated → 404 `NOT_FOUND`; caller role `viewer` → `403 FORBIDDEN`.
+Owners and `editor` members may patch installments on the plan. Body must be a JSON object
 (malformed JSON / `null` / arrays → 400); `amount` must be a JSON integer, `paid` (if present) must be boolean.
+
+### 5.6.1 Shared-plan endpoints & RBAC
+
+Access resolution for any plan-scoped request: if `plans.user_id = caller` the caller is `owner`; otherwise a `plan_shares`
+row with `plan_id` and `member_user_id = caller` grants `editor` or `viewer`. No relationship → `404 NOT_FOUND` (never
+leaks plan existence); insufficient role → `403 FORBIDDEN`. Client-supplied `user_id` fields are ignored.
+
+| Role | Read plan/installments | PATCH plan/installment | List shares | Create/delete shares | Delete plan |
+|---|---|---|---|---|---|
+| `owner` | ✔ | ✔ | ✔ (with tokens) | ✔ | ✔ |
+| `editor` | ✔ | ✔ | ✔ (no tokens) | ✖ `403` | ✖ `403` |
+| `viewer` | ✔ | ✖ `403` | ✖ `403` | ✖ `403` | ✖ `403` |
+
+**`POST /api/plans/:id/shares`** (owner only)
+
+Body fields: `member_label` (string, optional, default `""`, trimmed ≤ 120), `share_ratio` (number in `[0, 1]`, optional,
+default `0.5`), `role` (`"viewer"` default, or `"editor"`). Wrong types/ranges → `400 VALIDATION_ERROR`.
+Response `201`: top-level share fields **and** nested `share`, including `share_token` (cryptographically random URL-safe
+token) and `share_url` (`${request origin}/share/${share_token}`). `member_user_id` starts `null`, `created_at` is
+ISO-8601 UTC.
+
+**`GET /api/plans/:id/shares`** — `200 { "shares": PlanShare[] }` ordered `created_at ASC, id ASC`, joined with
+`member_name` for claimed rows. Owners receive `share_token` + `share_url`; editors receive the same rows **without**
+`share_token`/`share_url`; viewers get `403 FORBIDDEN`.
+
+**`DELETE /api/plans/:id/shares/:shareId`** (owner only) — `200 { "ok": true }`. The share must belong to `:id`; missing →
+`404 NOT_FOUND`. Revokes access immediately.
+
+**`POST /api/shares/:token/accept`** (any authenticated caller; body ignored)
+
+- Unknown token → `404 NOT_FOUND`.
+- Plan owner trying to accept their own share → `409 CONFLICT`.
+- Token already claimed by the same caller → idempotent `200` with `already_member: true`.
+- Token claimed by another user, or caller already has access to the same plan → `409 CONFLICT`.
+- Success: `200 { "share": PlanShare (without share_token/share_url), "plan": Plan (with access_role, share_ratio, owner_name), "already_member": false }`.
+
+### 5.6.2 Telegram photo receipts
+
+No binary or R2 receipt storage is used: the Worker stores only Telegram's `file_id` string in
+`installments.receipt_file_id` (and sanitized caption in `receipt_note` up to 500 chars). The actor is always resolved from
+the verified Telegram user, never from caption/body input.
+
+- Sending a photo in the bot chat:
+  - Caption containing `#<installment_id>` (Persian digits accepted): if the sender has `owner` or `editor` access to that
+    installment's plan, the highest-resolution photo `file_id` is attached immediately and the bot confirms. Foreign,
+    viewer-only or unknown ids are not mutated; the flow falls back to the picker.
+  - Otherwise the bot replies to the photo message with up to 6 editable installments (unpaid prioritized, then recently
+    paid), as inline buttons with `callback_data: "rcpt:<installment_id>"`.
+- Tapping `rcpt:<installment_id>`:
+  - Re-verifies `owner`/`editor` access for the tapping user; viewer/foreign/unknown targets answer with
+    `قسط پیدا نشد.` and perform zero DB mutation.
+  - The `file_id` is extracted **only** from `callback_query.message.reply_to_message.photo` (highest resolution), never
+    from callback data. Missing photo → `عکس رسید پیدا نشد.` with no mutation.
+  - On success: updates `receipt_file_id` (+ `receipt_note` when a non-empty caption exists), answers the callback and
+    edits the picker message into a Persian confirmation. Repeated photos overwrite the previous `file_id`.
 
 ### 5.7 `PATCH /api/settings`
 
@@ -386,9 +484,10 @@ Returns the shared financial intelligence payload for the authenticated user. Au
 session cookie, Telegram `X-Telegram-Init-Data`, or local dev bypass); unauthenticated requests → `401 UNAUTHORIZED`.
 Every response includes `Cache-Control: no-store`.
 
-**Scope:** Only the caller's **non-archived** plans and their installments participate. Archived plans (and their
-installments) are excluded from both monthly load and debt-freedom calculations. Money values are integer Toman; dates
-are Gregorian ISO `YYYY-MM-DD`; timestamps are ISO-8601 UTC.
+**Scope:** Only the caller's **owned**, **non-archived** plans and their installments participate; accepted shared plans
+are excluded (analytics and backup export remain owner-scoped). Archived plans (and their installments) are excluded from
+both monthly load and debt-freedom calculations. Money values are integer Toman; dates are Gregorian ISO `YYYY-MM-DD`;
+timestamps are ISO-8601 UTC.
 
 **200 response (`AnalyticsResponse`)**
 
@@ -474,7 +573,8 @@ and returns `months`, `red_months_count`, `new_red_months_count` (months that be
 1. Hono app with routes registered in this order: `/api/health` → `/telegram/webhook` → `/ics/:token` →
    `/u/:token/manifest.webmanifest` → `/u/:token` → `/auth/link` (GET, POST) → `/auth/dev-login` → `/auth/logout` →
    `/api/auth/token` (public) → `app.use("/api/*", authMiddleware)` → `/api/auth/revoke`, `/api/auth/verify-pin`,
-   `/api/me`, `/api/plans*`, `/api/installments/:id`, `/api/settings*`, `/api/ics/regenerate`,
+   `/api/me`, `/api/plans*` (including `/api/plans/:id` and `/api/plans/:id/shares*`), `/api/shares/:token/accept`,
+   `/api/installments/:id`, `/api/settings*`, `/api/ics/regenerate`,
    `/api/login-link/regenerate`, `/api/backup/*` → `/api/*` JSON 404 fallback → catch-all `ASSETS.fetch` (404 text if no `ASSETS`).
    `/api/auth/token` and `/api/health` must be registered **before** `app.use("/api/*", authMiddleware)`.
    `/api/auth/token` middleware sets `Cache-Control: no-store`; authenticated `/api/*` responses use a `no-store` middleware
@@ -505,7 +605,7 @@ and returns `months`, `red_months_count`, `new_red_months_count` (months that be
 
 - Any contract change must be proposed to `ghestam-owner` (written in `docs/reviews/mobile-api-review.md` for mobile)
   and is not effective until the owner updates this document.
-- Deferred to later phases (not in Phase 1): plan_shares REST endpoints, receipt upload/file_id write UI, offline sync
+- Deferred to later phases: receipt upload/file_id write UI (web), binary receipt storage (R2), offline sync
   metadata (`updated_at`, client ids, conflict resolution), PIN attempt lockout (429), Workers AI voice/SMS parsing,
   payment reminders with card info and `/pay`.
 
@@ -515,3 +615,4 @@ and returns `months`, `red_months_count`, `new_red_months_count` (months that be
 | 2026-12-21 | v2 Phase 1 | Initial v2 contract: Bearer auth, PIN, plan v2 fields, error codes, receipt fields | ghestam-owner |
 | 2026-12-22 | v2 Phase 1 (QA fixes) | Documented strict validation (dates/numbers/JSON-object bodies), atomic backup import requiring `version` 1/2 with full pre-validation, `/api/*` JSON 404 fallback + `no-store` on `/api/auth/token`, legacy `remind_days` filtering | ghestam-owner |
 | 2026-12-23 | v2 Phase 2 (Step 2) | Added `GET /api/analytics` (auth, `no-store`, 12-month Jalali monthly load, income thresholds, debt-freedom summary + relief milestones) and shared simulation rules | ghestam-owner |
+| 2026-12-23 | v2 Phase 4 (Steps 6) | Added `GET /api/plans/:id`, shared-plan endpoints (`POST/GET/DELETE /api/plans/:id/shares`, `POST /api/shares/:token/accept`), owner/editor/viewer RBAC matrix, additive `access_role`/`share_ratio`/`owner_name` fields, owner-scoped analytics/backup note, and Telegram photo receipt flow (`receipt_file_id` via `file_id`, no binary storage) | ghestam-owner |

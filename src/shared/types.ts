@@ -7,6 +7,7 @@ export type ThemeId = 'navy' | 'green' | 'teal' | 'graphite';
 export type ColorMode = 'auto' | 'light' | 'dark';
 export type ProviderId = 'bank_loan' | 'store' | 'digipay' | 'snapppay' | 'car' | 'other';
 export type PlanType = 'installment' | 'check' | 'single';
+export type PlanRole = 'owner' | 'editor' | 'viewer';
 
 export interface JalaliDate {
   jy: number;
@@ -63,6 +64,27 @@ export interface Plan {
   note: string;
   archived: boolean;
   created_at: string;
+  /** Actor's role on this plan. Additive in v2 Phase 4; defaults to `owner` for owned plans. */
+  access_role?: PlanRole;
+  /** Actor's share ratio (1 for owned plans, member's share_ratio for shared plans). */
+  share_ratio?: number;
+  /** Owner display name, present on shared plans. */
+  owner_name?: string;
+}
+
+export interface PlanShare {
+  id: number;
+  plan_id: number;
+  /** Raw invite token. Only ever returned to plan owners. */
+  share_token?: string;
+  /** Invite deep link. Only ever returned to plan owners. */
+  share_url?: string;
+  member_user_id: number | null;
+  member_name?: string | null;
+  member_label: string;
+  share_ratio: number;
+  role: 'viewer' | 'editor';
+  created_at: string;
 }
 
 export interface Installment {
@@ -77,6 +99,8 @@ export interface Installment {
   archived: boolean;
   receipt_note: string;
   receipt_file_id: string | null;
+  /** Derived read-only convenience indicator (`receipt_file_id !== null`) on REST responses. */
+  has_receipt?: boolean;
 }
 
 export type ApiErrorCode =

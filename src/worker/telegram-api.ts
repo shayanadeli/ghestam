@@ -22,6 +22,7 @@ export interface InlineKeyboardMarkup {
 export interface SendMessageOptions {
   link_preview_options?: { is_disabled?: boolean };
   parse_mode?: 'HTML';
+  reply_to_message_id?: number;
 }
 
 export interface TelegramClient {
@@ -154,6 +155,7 @@ export function createTelegramClient(
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
         ...(options?.parse_mode ? { parse_mode: options.parse_mode } : {}),
         ...(options?.link_preview_options ? { link_preview_options: options.link_preview_options } : {}),
+        ...(options?.reply_to_message_id ? { reply_to_message_id: options.reply_to_message_id } : {}),
       });
     },
     answerCallbackQuery(callbackQueryId, text) {

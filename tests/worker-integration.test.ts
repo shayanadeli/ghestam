@@ -284,6 +284,11 @@ describe('Worker local integration (wrangler dev --local + isolated D1)', () => 
       ['POST', '/api/plans'],
       ['PATCH', '/api/plans/1'],
       ['DELETE', '/api/plans/1'],
+      ['GET', '/api/plans/1'],
+      ['POST', '/api/plans/1/shares'],
+      ['GET', '/api/plans/1/shares'],
+      ['DELETE', '/api/plans/1/shares/1'],
+      ['POST', '/api/shares/some-token/accept'],
       ['PATCH', '/api/installments/1'],
       ['PATCH', '/api/settings'],
       ['POST', '/api/settings/pin'],
@@ -1428,7 +1433,7 @@ describe('Worker local integration (wrangler dev --local + isolated D1)', () => 
     const before = await req('GET', '/api/plans', { token: state.bearer });
     const probes: Array<[string, string, unknown?]> = [
       ['GET', '/api/does-not-exist'],
-      ['GET', '/api/plans/1'],
+      ['GET', '/api/plans/1/unknown'],
       ['GET', '/api/settings'],
       ['PUT', '/api/plans/1', { title: 'x' }],
       ['PATCH', '/api/me', { name: 'x' }],
@@ -1638,4 +1643,400 @@ describe('Worker local integration (wrangler dev --local + isolated D1)', () => 
       relief_milestones: [],
     });
   }, 30_000);
+
+  it('19. shared plans: invite validation/lifecycle, strict RBAC + IDOR matrix, token secrecy and cascade revocation', async () => {
+    const ownerToken = state.bearer!;
+    const viewerTokenAuth = state.bearer2!;
+    const initHeaders = async (telegramId: number, firstName: string) => ({
+      'X-Telegram-Init-Data': await signInitData({
+        query_id: 'QA_SHARE',
+        user: JSON.stringify({ id: telegramId, first_name: firstName }),
+        auth_date: String(Math.floor(Date.now() / 1000)),
+      }),
+    });
+    const editorHeaders = await initHeaders(880003, 'ادیتور');
+    const strangerHeaders = await initHeaders(880004, 'غریبه');
+    const editorMe = await req('GET', '/api/me', { headers: editorHeaders });
+    expect(editorMe.status).toBe(200);
+    const strangerMe = await req('GET', '/api/me', { headers: strangerHeaders });
+    expect(strangerMe.status).toBe(200);
+    const editorId = editorMe.json.user.id as number;
+    const strangerId = strangerMe.json.user.id as number;
+
+    const created = await req('POST', '/api/plans', {
+      token: ownerToken,
+      body: {
+        title: 'پلن اشتراکی تست',
+        next_due_date: '2026-12-25',
+        default_amount: 2_000_000,
+        installment_count: 2,
+        paid_count: 0,
+      },
+    });
+    expect(created.status).toBe(201);
+    const planId = created.json.planId as number;
+    const planInsts = created.json.installments.filter((i: any) => i.plan_id === planId);
+    expect(planInsts).toHaveLength(2);
+    const targetInstId = planInsts[0].id as number;
+    const ownerPlanRow = created.json.plans.find((p: any) => p.id === planId);
+    expect(ownerPlanRow).toMatchObject({ access_role: 'owner', share_ratio: 1 });
+
+    // Invalid share inputs are rejected with 400 VALIDATION_ERROR.
+    const invalidShareBodies: Array<Record<string, unknown>> = [
+      { member_label: 'x', share_ratio: -0.01, role: 'viewer' },
+      { member_label: 'x', share_ratio: 1.01, role: 'viewer' },
+      { member_label: 'x', share_ratio: '0.5', role: 'viewer' },
+      { member_label: 'x', share_ratio: true, role: 'viewer' },
+      { member_label: 'x', share_ratio: 0.5, role: 'owner' },
+      { member_label: 'x', share_ratio: 0.5, role: 'admin' },
+      { member_label: 'x', share_ratio: 0.5, role: 123 },
+      { member_label: 123, share_ratio: 0.5, role: 'viewer' },
+    ];
+    for (const body of invalidShareBodies) {
+      const res = await req('POST', `/api/plans/${planId}/shares`, { token: ownerToken, body });
+      expectErrorEnvelope(res, 400, 'VALIDATION_ERROR');
+      expect(res.cacheControl).toContain('no-store');
+    }
+    const malformedShare = await req('POST', `/api/plans/${planId}/shares`, {
+      token: ownerToken,
+      rawBody: '{bad-json',
+    });
+    expectErrorEnvelope(malformedShare, 400, 'VALIDATION_ERROR');
+
+    // Owner creates viewer (user 2), editor (user 3), and a duplicate viewer invite for user 2.
+    const viewerShareRes = await req('POST', `/api/plans/${planId}/shares`, {
+      token: ownerToken,
+      body: { member_label: 'نمایش‌دهنده', share_ratio: 0.25, role: 'viewer' },
+    });
+    expect(viewerShareRes.status).toBe(201);
+    expect(viewerShareRes.cacheControl).toContain('no-store');
+    const viewerShare = viewerShareRes.json.share ?? viewerShareRes.json;
+    expect(viewerShare).toMatchObject({
+      plan_id: planId,
+      member_user_id: null,
+      member_label: 'نمایش‌دهنده',
+      share_ratio: 0.25,
+      role: 'viewer',
+    });
+    expect(typeof viewerShare.share_token).toBe('string');
+    expect(viewerShare.share_token).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+    expect(typeof viewerShare.share_url).toBe('string');
+    expect(viewerShare.share_url).toContain(viewerShare.share_token);
+    expect(new Date(viewerShare.created_at).toISOString()).toBe(viewerShare.created_at);
+    const viewerShareId = viewerShare.id as number;
+
+    const editorShareRes = await req('POST', `/api/plans/${planId}/shares`, {
+      token: ownerToken,
+      body: { member_label: 'ویرایشگر', share_ratio: 0.5, role: 'editor' },
+    });
+    expect(editorShareRes.status).toBe(201);
+    const editorShare = editorShareRes.json.share ?? editorShareRes.json;
+    const editorShareToken = editorShare.share_token as string;
+    const editorShareId = editorShare.id as number;
+
+    const dupShareRes = await req('POST', `/api/plans/${planId}/shares`, {
+      token: ownerToken,
+      body: { member_label: 'تکراری', share_ratio: 0.3, role: 'viewer' },
+    });
+    expect(dupShareRes.status).toBe(201);
+    const dupShare = dupShareRes.json.share ?? dupShareRes.json;
+    const dupShareToken = dupShare.share_token as string;
+    const dupShareId = dupShare.id as number;
+
+    // Accept lifecycle: unknown token 404, owner self-join 409, idempotent claim, conflicts.
+    expectErrorEnvelope(
+      await req('POST', '/api/shares/unknown-invite-token/accept', { token: viewerTokenAuth }),
+      404,
+      'NOT_FOUND'
+    );
+    expectErrorEnvelope(
+      await req('POST', `/api/shares/${viewerShare.share_token}/accept`, { token: ownerToken }),
+      409,
+      'CONFLICT'
+    );
+
+    const claimed = await req('POST', `/api/shares/${viewerShare.share_token}/accept`, {
+      token: viewerTokenAuth,
+      body: { user_id: 1 },
+    });
+    expect(claimed.status).toBe(200);
+    expect(claimed.cacheControl).toContain('no-store');
+    expect(claimed.json.share.member_user_id).toBe(2);
+    expect(claimed.json.share).not.toHaveProperty('share_token');
+    expect(claimed.text).not.toContain(viewerShare.share_token);
+    expect(claimed.json.plan).toMatchObject({
+      id: planId,
+      access_role: 'viewer',
+      share_ratio: 0.25,
+      owner_name: expect.any(String),
+    });
+
+    const reaccepted = await req('POST', `/api/shares/${viewerShare.share_token}/accept`, {
+      token: viewerTokenAuth,
+    });
+    expect(reaccepted.status).toBe(200);
+    expect(reaccepted.json.already_member).toBe(true);
+    expect(reaccepted.json.share.member_user_id).toBe(2);
+
+    expectErrorEnvelope(
+      await req('POST', `/api/shares/${viewerShare.share_token}/accept`, { headers: editorHeaders }),
+      409,
+      'CONFLICT'
+    );
+    expectErrorEnvelope(
+      await req('POST', `/api/shares/${dupShareToken}/accept`, { token: viewerTokenAuth }),
+      409,
+      'CONFLICT'
+    );
+
+    const editorClaim = await req('POST', `/api/shares/${editorShareToken}/accept`, {
+      headers: editorHeaders,
+    });
+    expect(editorClaim.status).toBe(200);
+    expect(editorClaim.json.share.member_user_id).toBe(editorId);
+    expect(editorClaim.json.share).not.toHaveProperty('share_token');
+    expect(editorClaim.text).not.toContain(editorShareToken);
+    expect(editorClaim.json.plan).toMatchObject({
+      id: planId,
+      access_role: 'editor',
+      share_ratio: 0.5,
+      owner_name: expect.any(String),
+    });
+
+    // Owner lists shares including raw tokens; accepted member names are joined.
+    const ownerShares = await req('GET', `/api/plans/${planId}/shares`, { token: ownerToken });
+    expect(ownerShares.status).toBe(200);
+    expect(ownerShares.cacheControl).toContain('no-store');
+    expect(ownerShares.json.shares).toHaveLength(3);
+    for (const share of ownerShares.json.shares) {
+      expect(share.share_token).toEqual(expect.any(String));
+      expect(share.share_url).toContain(share.share_token);
+      expect(new Date(share.created_at).toISOString()).toBe(share.created_at);
+    }
+    const viewerRow = ownerShares.json.shares.find((s: any) => s.id === viewerShareId);
+    expect(viewerRow.member_user_id).toBe(2);
+    expect(viewerRow.member_name).toEqual(expect.any(String));
+    const editorRow = ownerShares.json.shares.find((s: any) => s.id === editorShareId);
+    expect(editorRow.member_user_id).toBe(editorId);
+
+    // Viewer list/read include shared access metadata and installments without token leaks.
+    const viewerPlans = await req('GET', '/api/plans', { token: viewerTokenAuth });
+    expect(viewerPlans.status).toBe(200);
+    const viewerSharedPlan = viewerPlans.json.plans.find((p: any) => p.id === planId);
+    expect(viewerSharedPlan).toMatchObject({
+      access_role: 'viewer',
+      share_ratio: 0.25,
+      owner_name: expect.any(String),
+    });
+    expect(viewerPlans.json.installments.filter((i: any) => i.plan_id === planId)).toHaveLength(2);
+    expect(viewerPlans.text).not.toContain(viewerShare.share_token);
+    expect(viewerPlans.text).not.toContain(editorShareToken);
+    expect(viewerPlans.text).not.toContain(dupShareToken);
+
+    // Analytics and backup export stay scoped to owned plans only for shared members.
+    const viewerAnalytics = await req('GET', '/api/analytics', { token: viewerTokenAuth });
+    expect(viewerAnalytics.status).toBe(200);
+    expect(viewerAnalytics.json.freedom).toMatchObject({
+      is_debt_free: true,
+      total_remaining_debt: 0,
+      total_paid_debt: 0,
+    });
+    const viewerBackup = await req('GET', '/api/backup/export', { token: viewerTokenAuth });
+    expect(viewerBackup.status).toBe(200);
+    expect(viewerBackup.json.plans.some((p: any) => p.id === planId)).toBe(false);
+
+    const viewerGet = await req('GET', `/api/plans/${planId}`, { token: viewerTokenAuth });
+    expect(viewerGet.status).toBe(200);
+    expect(viewerGet.json.plan).toMatchObject({
+      id: planId,
+      access_role: 'viewer',
+      share_ratio: 0.25,
+      owner_name: expect.any(String),
+    });
+    expect(viewerGet.json.installments).toHaveLength(2);
+    expect(viewerGet.text).not.toContain(viewerShare.share_token);
+
+    // Viewer RBAC: read-only.
+    expectErrorEnvelope(
+      await req('PATCH', `/api/plans/${planId}`, { token: viewerTokenAuth, body: { title: 'hacked' } }),
+      403,
+      'FORBIDDEN'
+    );
+    expectErrorEnvelope(
+      await req('DELETE', `/api/plans/${planId}`, { token: viewerTokenAuth }),
+      403,
+      'FORBIDDEN'
+    );
+    expectErrorEnvelope(
+      await req('PATCH', `/api/installments/${targetInstId}`, {
+        token: viewerTokenAuth,
+        body: { paid: true, receipt_note: 'hacked' },
+      }),
+      403,
+      'FORBIDDEN'
+    );
+    expectErrorEnvelope(
+      await req('GET', `/api/plans/${planId}/shares`, { token: viewerTokenAuth }),
+      403,
+      'FORBIDDEN'
+    );
+    expectErrorEnvelope(
+      await req('POST', `/api/plans/${planId}/shares`, {
+        token: viewerTokenAuth,
+        body: { member_label: 'x', share_ratio: 0.5, role: 'viewer' },
+      }),
+      403,
+      'FORBIDDEN'
+    );
+    expectErrorEnvelope(
+      await req('DELETE', `/api/plans/${planId}/shares/${dupShareId}`, { token: viewerTokenAuth }),
+      403,
+      'FORBIDDEN'
+    );
+
+    // Editor RBAC: can edit plan/installments, list shares without tokens, cannot manage shares/plan.
+    const editorGet = await req('GET', `/api/plans/${planId}`, { headers: editorHeaders });
+    expect(editorGet.status).toBe(200);
+    expect(editorGet.json.plan).toMatchObject({
+      id: planId,
+      access_role: 'editor',
+      share_ratio: 0.5,
+      owner_name: expect.any(String),
+    });
+
+    const editorPatchPlan = await req('PATCH', `/api/plans/${planId}`, {
+      headers: editorHeaders,
+      body: { title: 'پلن اشتراکی ویرایش‌شده', note: 'ویرایش ادیتور' },
+    });
+    expect(editorPatchPlan.status).toBe(200);
+    expect(editorPatchPlan.cacheControl).toContain('no-store');
+    expect(editorPatchPlan.json.plans.find((p: any) => p.id === planId)).toMatchObject({
+      title: 'پلن اشتراکی ویرایش‌شده',
+      note: 'ویرایش ادیتور',
+      access_role: 'editor',
+    });
+
+    const editorPatchInst = await req('PATCH', `/api/installments/${targetInstId}`, {
+      headers: editorHeaders,
+      body: { paid: true, receipt_note: 'رسید ادیتور' },
+    });
+    expect(editorPatchInst.status).toBe(200);
+    const patchedInst = editorPatchInst.json.installments.find((i: any) => i.id === targetInstId);
+    expect(patchedInst).toMatchObject({ receipt_note: 'رسید ادیتور' });
+    expect(patchedInst.paid_at).toBeTruthy();
+
+    // Owner observes editor changes and viewer could not mutate anything.
+    const ownerGet = await req('GET', `/api/plans/${planId}`, { token: ownerToken });
+    expect(ownerGet.status).toBe(200);
+    expect(ownerGet.json.plan).toMatchObject({
+      title: 'پلن اشتراکی ویرایش‌شده',
+      note: 'ویرایش ادیتور',
+      access_role: 'owner',
+    });
+    expect(ownerGet.json.installments.find((i: any) => i.id === targetInstId)).toMatchObject({
+      paid_at: expect.any(String),
+      receipt_note: 'رسید ادیتور',
+    });
+
+    const editorShares = await req('GET', `/api/plans/${planId}/shares`, { headers: editorHeaders });
+    expect(editorShares.status).toBe(200);
+    expect(editorShares.json.shares).toHaveLength(3);
+    for (const share of editorShares.json.shares) {
+      expect(share).not.toHaveProperty('share_token');
+      expect(share).not.toHaveProperty('share_url');
+    }
+    expect(editorShares.text).not.toContain(viewerShare.share_token);
+    expect(editorShares.text).not.toContain(editorShareToken);
+    expect(editorShares.text).not.toContain(dupShareToken);
+
+    expectErrorEnvelope(
+      await req('POST', `/api/plans/${planId}/shares`, {
+        headers: editorHeaders,
+        body: { member_label: 'x', share_ratio: 0.5, role: 'viewer' },
+      }),
+      403,
+      'FORBIDDEN'
+    );
+    expectErrorEnvelope(
+      await req('DELETE', `/api/plans/${planId}/shares/${viewerShareId}`, { headers: editorHeaders }),
+      403,
+      'FORBIDDEN'
+    );
+    expectErrorEnvelope(
+      await req('DELETE', `/api/plans/${planId}`, { headers: editorHeaders }),
+      403,
+      'FORBIDDEN'
+    );
+
+    // Stranger (user 4) gets 404 everywhere and sees nothing in list/read endpoints.
+    const strangerPlans = await req('GET', '/api/plans', { headers: strangerHeaders });
+    expect(strangerPlans.status).toBe(200);
+    expect(strangerPlans.json.plans.some((p: any) => p.id === planId)).toBe(false);
+    expect(strangerPlans.json.installments.some((i: any) => i.plan_id === planId)).toBe(false);
+    for (const [method, url, body] of [
+      ['GET', `/api/plans/${planId}`, undefined],
+      ['PATCH', `/api/plans/${planId}`, { title: 'hacked' }],
+      ['DELETE', `/api/plans/${planId}`, undefined],
+      ['GET', `/api/plans/${planId}/shares`, undefined],
+      ['POST', `/api/plans/${planId}/shares`, { member_label: 'x', share_ratio: 0.5, role: 'viewer' }],
+      ['DELETE', `/api/plans/${planId}/shares/${dupShareId}`, undefined],
+      ['PATCH', `/api/installments/${targetInstId}`, { amount: 1 }],
+    ] as const) {
+      const res = await req(method, url, {
+        headers: strangerHeaders,
+        ...(body !== undefined ? { body } : {}),
+      });
+      expectErrorEnvelope(res, 404, 'NOT_FOUND');
+      expect(res.cacheControl).toContain('no-store');
+    }
+    expectErrorEnvelope(
+      await req('POST', '/api/shares/does-not-exist/accept', { headers: strangerHeaders }),
+      404,
+      'NOT_FOUND'
+    );
+
+    // Owner deletes an unclaimed share; scoped deletion + 404 on missing.
+    const deleteShare = await req('DELETE', `/api/plans/${planId}/shares/${dupShareId}`, {
+      token: ownerToken,
+    });
+    expect(deleteShare.status).toBe(200);
+    expect(deleteShare.json).toEqual({ ok: true });
+    const sharesAfterDelete = await req('GET', `/api/plans/${planId}/shares`, { token: ownerToken });
+    expect(sharesAfterDelete.json.shares.some((s: any) => s.id === dupShareId)).toBe(false);
+    expectErrorEnvelope(
+      await req('DELETE', `/api/plans/${planId}/shares/${dupShareId}`, { token: ownerToken }),
+      404,
+      'NOT_FOUND'
+    );
+
+    // Owner deletes the plan: all member access is immediately revoked.
+    const deletePlan = await req('DELETE', `/api/plans/${planId}`, { token: ownerToken });
+    expect(deletePlan.status).toBe(200);
+    expect(deletePlan.json.plans.some((p: any) => p.id === planId)).toBe(false);
+    expect(deletePlan.json.installments.some((i: any) => i.plan_id === planId)).toBe(false);
+
+    for (const res of [
+      await req('GET', `/api/plans/${planId}`, { token: viewerTokenAuth }),
+      await req('GET', `/api/plans/${planId}`, { headers: editorHeaders }),
+      await req('PATCH', `/api/installments/${targetInstId}`, {
+        token: viewerTokenAuth,
+        body: { amount: 1 },
+      }),
+      await req('PATCH', `/api/installments/${targetInstId}`, {
+        headers: editorHeaders,
+        body: { amount: 1 },
+      }),
+      await req('GET', `/api/plans/${planId}/shares`, { token: ownerToken }),
+      await req('POST', `/api/shares/${viewerShare.share_token}/accept`, { token: viewerTokenAuth }),
+    ]) {
+      expectErrorEnvelope(res, 404, 'NOT_FOUND');
+    }
+    const viewerPlansAfter = await req('GET', '/api/plans', { token: viewerTokenAuth });
+    expect(viewerPlansAfter.json.plans.some((p: any) => p.id === planId)).toBe(false);
+    expect(viewerPlansAfter.json.installments.some((i: any) => i.plan_id === planId)).toBe(false);
+    expect(viewerPlansAfter.text).not.toContain(viewerShare.share_token);
+
+    void editorId;
+    void strangerId;
+  }, 60_000);
 });

@@ -237,6 +237,50 @@ export function pickCompletionCongrats(planTitle: string): string {
   return options[Math.floor(Math.random() * options.length)];
 }
 
+export interface ReceiptPickerItem {
+  id: number;
+  title: string;
+  amount: number;
+  dueDate: string;
+  paidAt?: string | null;
+}
+
+/** Normalizes a Telegram photo caption into a safe receipt note (trim, strip control chars, ≤ 500 chars). */
+export function sanitizeReceiptCaption(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .trim()
+    .slice(0, 500);
+}
+
+export const RECEIPT_NOT_EDITABLE_MESSAGE = 'قسط پیدا نشد.';
+export const RECEIPT_NO_PHOTO_MESSAGE = 'عکس رسید پیدا نشد. لطفاً دوباره عکس را بفرست.';
+
+export function buildReceiptPickerMessage(items: ReceiptPickerItem[]): string {
+  if (items.length === 0) {
+    return '📷 عکس رسید دریافت شد، اما قسط قابل‌ویرایشی برای پیوست رسید پیدا نشد.';
+  }
+  const blocks = items.map((item, idx) => {
+    const status = item.paidAt ? '✅ پرداخت‌شده' : '⏳ پرداخت‌نشده';
+    return `${toPersianDigits(idx + 1)}. ${item.title} — ${formatToman(item.amount)} (${formatJalaliDate(
+      item.dueDate,
+      'short'
+    )}) ${status}`;
+  });
+  return `📷 عکس رسید دریافت شد. کدام قسط را پیوست کنم؟\n\n${blocks.join(
+    '\n'
+  )}\n\nبرای ثبت رسید روی دکمه زیر بزن.`;
+}
+
+export function buildReceiptButtonLabel(item: ReceiptPickerItem): string {
+  return `📎 ${item.title} — ${formatToman(item.amount)}${item.paidAt ? ' ✅' : ''}`.slice(0, 60);
+}
+
+export function buildReceiptAttachedMessage(planTitle: string, hasNote = false): string {
+  return `✅ رسید برای قسط «${planTitle}» پیوست شد${hasNote ? ' و یادداشت رسید ذخیره شد' : ''}.`;
+}
+
 export interface QuickAddResult {
   title: string;
   provider: ProviderId;

@@ -42,6 +42,22 @@ import {
   VALID_PLAN_TYPES,
   VALID_THEMES,
 } from './db';
+import {
+  acceptPlanShare,
+  createPlanShare,
+  deletePlanShare,
+  getAccessibleInstallmentsForUser,
+  getAccessiblePlansForUser,
+  getInstallmentAccess,
+  getInstallmentsForPlan,
+  getPlanAccess,
+  getPlanOwnerName,
+  listPlanShares,
+  ShareError,
+  stripShareToken,
+  withPlanAccess,
+  type PlanAccess,
+} from './shares';
 import { apiError } from './errors';
 import { handleIcsFeed } from './ics';
 import { hashPin, normalizePin, verifyPin } from './pin';
@@ -142,8 +158,26 @@ function normalizeTimestampField(value: unknown): { ok: true; value: string | nu
 }
 
 async function loadPlansAndInstallments(db: D1Database, userId: number) {
-  const [plans, installments] = await Promise.all([getPlansForUser(db, userId), getInstallmentsForUser(db, userId)]);
+  const [plans, installments] = await Promise.all([
+    getAccessiblePlansForUser(db, userId),
+    getAccessibleInstallmentsForUser(db, userId),
+  ]);
   return { plans, installments };
+}
+
+function parsePositiveId(raw: string | undefined): number | null {
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+async function decoratePlanForAccess(db: D1Database, access: PlanAccess) {
+  const ownerName = access.role === 'owner' ? null : await getPlanOwnerName(db, access.plan);
+  return withPlanAccess(access.plan, access.role, access.share?.share_ratio, ownerName);
+}
+
+function shareErrorResponse(c: Context<AppEnv>, err: ShareError): Response {
+  return apiError(c, err.status as 400 | 403 | 404 | 409, err.code, err.message);
 }
 
 function createApp() {
@@ -489,6 +523,119 @@ function createApp() {
     return c.json(data);
   });
 
+  app.get('/api/plans/:id', async (c) => {
+    const user = c.get('user');
+    const planId = parsePositiveId(c.req.param('id'));
+    if (!planId) {
+      return apiError(c, 400, 'VALIDATION_ERROR', 'شناسه نامعتبر');
+    }
+    const access = await getPlanAccess(c.env.DB, planId, user.id);
+    if (!access) {
+      return apiError(c, 404, 'NOT_FOUND', 'پلن پیدا نشد.');
+    }
+    const plan = await decoratePlanForAccess(c.env.DB, access);
+    const installments = await getInstallmentsForPlan(c.env.DB, planId);
+    return c.json({ plan, plans: [plan], installments });
+  });
+
+  // --- Shared plans (RBAC + invite tokens) ---
+
+  app.post('/api/plans/:id/shares', async (c) => {
+    const user = c.get('user');
+    const planId = parsePositiveId(c.req.param('id'));
+    if (!planId) {
+      return apiError(c, 400, 'VALIDATION_ERROR', 'شناسه نامعتبر');
+    }
+    const access = await getPlanAccess(c.env.DB, planId, user.id);
+    if (!access) {
+      return apiError(c, 404, 'NOT_FOUND', 'پلن پیدا نشد.');
+    }
+    if (access.role !== 'owner') {
+      return apiError(c, 403, 'FORBIDDEN', 'فقط مالک پلن می‌تواند عضو جدید اضافه کند.');
+    }
+    const parsed = await readJsonObject(c);
+    if ('response' in parsed) return parsed.response;
+    const body = parsed.body;
+    try {
+      const share = await createPlanShare(c.env.DB, planId, {
+        member_label: body.member_label,
+        share_ratio: body.share_ratio,
+        role: body.role,
+      });
+      const origin = new URL(c.req.url).origin;
+      const share_url = `${origin}/share/${encodeURIComponent(share.share_token ?? '')}`;
+      const full = { ...share, share_url };
+      return c.json({ ...full, share: full }, 201);
+    } catch (err) {
+      if (err instanceof ShareError) return shareErrorResponse(c, err);
+      throw err;
+    }
+  });
+
+  app.get('/api/plans/:id/shares', async (c) => {
+    const user = c.get('user');
+    const planId = parsePositiveId(c.req.param('id'));
+    if (!planId) {
+      return apiError(c, 400, 'VALIDATION_ERROR', 'شناسه نامعتبر');
+    }
+    const access = await getPlanAccess(c.env.DB, planId, user.id);
+    if (!access) {
+      return apiError(c, 404, 'NOT_FOUND', 'پلن پیدا نشد.');
+    }
+    if (access.role === 'viewer') {
+      return apiError(c, 403, 'FORBIDDEN', 'نقش نمایش‌دهنده اجازه دیدن اعضای اشتراک را ندارد.');
+    }
+    const shares = await listPlanShares(c.env.DB, planId);
+    const origin = new URL(c.req.url).origin;
+    const shaped =
+      access.role === 'owner'
+        ? shares.map((share) => ({
+            ...share,
+            share_url: `${origin}/share/${encodeURIComponent(share.share_token ?? '')}`,
+          }))
+        : shares.map((share) => stripShareToken(share));
+    return c.json({ shares: shaped });
+  });
+
+  app.delete('/api/plans/:id/shares/:shareId', async (c) => {
+    const user = c.get('user');
+    const planId = parsePositiveId(c.req.param('id'));
+    const shareId = parsePositiveId(c.req.param('shareId'));
+    if (!planId || !shareId) {
+      return apiError(c, 400, 'VALIDATION_ERROR', 'شناسه نامعتبر');
+    }
+    const access = await getPlanAccess(c.env.DB, planId, user.id);
+    if (!access) {
+      return apiError(c, 404, 'NOT_FOUND', 'پلن پیدا نشد.');
+    }
+    if (access.role !== 'owner') {
+      return apiError(c, 403, 'FORBIDDEN', 'فقط مالک پلن می‌تواند عضو اشتراک را حذف کند.');
+    }
+    const removed = await deletePlanShare(c.env.DB, planId, shareId);
+    if (!removed) {
+      return apiError(c, 404, 'NOT_FOUND', 'عضو اشتراک پیدا نشد.');
+    }
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/shares/:token/accept', async (c) => {
+    const user = c.get('user');
+    const token = c.req.param('token') ?? '';
+    try {
+      const result = await acceptPlanShare(c.env.DB, token, user.id);
+      const ownerName = await getPlanOwnerName(c.env.DB, result.plan);
+      const plan = withPlanAccess(result.plan, result.share.role, result.share.share_ratio, ownerName);
+      return c.json({
+        share: stripShareToken(result.share),
+        plan,
+        already_member: result.already_member,
+      });
+    } catch (err) {
+      if (err instanceof ShareError) return shareErrorResponse(c, err);
+      throw err;
+    }
+  });
+
   app.get('/api/analytics', async (c) => {
     const user = c.get('user');
     const { plans, installments } = await getActivePlansAndInstallments(c.env.DB, user.id);
@@ -672,11 +819,12 @@ function createApp() {
     if (!Number.isInteger(planId) || planId <= 0) {
       return apiError(c, 400, 'VALIDATION_ERROR', 'شناسه نامعتبر');
     }
-    const existing = await c.env.DB.prepare('SELECT id FROM plans WHERE id = ? AND user_id = ?')
-      .bind(planId, user.id)
-      .first();
-    if (!existing) {
+    const access = await getPlanAccess(c.env.DB, planId, user.id);
+    if (!access) {
       return apiError(c, 404, 'NOT_FOUND', 'پلن پیدا نشد.');
+    }
+    if (access.role === 'viewer') {
+      return apiError(c, 403, 'FORBIDDEN', 'نقش نمایش‌دهنده اجازه ویرایش پلن را ندارد.');
     }
     const parsed = await readJsonObject(c);
     if ('response' in parsed) return parsed.response;
@@ -743,8 +891,8 @@ function createApp() {
     }
 
     if (updates.length > 0) {
-      values.push(planId, user.id);
-      await c.env.DB.prepare(`UPDATE plans SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`)
+      values.push(planId);
+      await c.env.DB.prepare(`UPDATE plans SET ${updates.join(', ')} WHERE id = ?`)
         .bind(...values)
         .run();
     }
@@ -757,6 +905,13 @@ function createApp() {
     const planId = Number(c.req.param('id'));
     if (!Number.isInteger(planId) || planId <= 0) {
       return apiError(c, 400, 'VALIDATION_ERROR', 'شناسه نامعتبر');
+    }
+    const access = await getPlanAccess(c.env.DB, planId, user.id);
+    if (!access) {
+      return apiError(c, 404, 'NOT_FOUND', 'پلن پیدا نشد.');
+    }
+    if (access.role !== 'owner') {
+      return apiError(c, 403, 'FORBIDDEN', 'فقط مالک پلن می‌تواند پلن را حذف کند.');
     }
     const res = await c.env.DB.prepare('DELETE FROM plans WHERE id = ? AND user_id = ?').bind(planId, user.id).run();
     if ((res.meta.changes ?? 0) === 0) {
@@ -772,17 +927,14 @@ function createApp() {
     if (!Number.isInteger(instId) || instId <= 0) {
       return apiError(c, 400, 'VALIDATION_ERROR', 'شناسه نامعتبر');
     }
-    const owned = (await c.env.DB.prepare(
-      `SELECT i.id, i.plan_id, i.paid_at, p.title AS plan_title
-       FROM installments i
-       INNER JOIN plans p ON p.id = i.plan_id
-       WHERE i.id = ? AND p.user_id = ?`
-    )
-      .bind(instId, user.id)
-      .first()) as { id: number; plan_id: number; paid_at: string | null; plan_title: string } | null;
-    if (!owned) {
+    const access = await getInstallmentAccess(c.env.DB, instId, user.id);
+    if (!access) {
       return apiError(c, 404, 'NOT_FOUND', 'قسط پیدا نشد.');
     }
+    if (access.role === 'viewer') {
+      return apiError(c, 403, 'FORBIDDEN', 'نقش نمایش‌دهنده اجازه ویرایش قسط را ندارد.');
+    }
+    const owned = access.installment;
     const parsed = await readJsonObject(c);
     if ('response' in parsed) return parsed.response;
     const body = parsed.body;

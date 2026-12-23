@@ -12,7 +12,7 @@ import {
   getTehranNow,
   gregorianToJalali,
 } from '../shared/jalali';
-import { formatToman, toPersianDigits } from '../shared/persian';
+import { formatToman, toEnglishDigits, toPersianDigits } from '../shared/persian';
 import {
   parsePlanFromText,
   shouldEscalateToAI,
@@ -27,26 +27,36 @@ import {
   transcribeVoice,
 } from './ai';
 import { getInstallmentsForUser, upsertTelegramUser } from './db';
+import { getEditableInstallmentsForUser, getInstallmentAccess } from './shares';
 import {
   buildPayInfoMessage,
   buildPayListMessage,
   buildQuickAddPreviewMessage,
+  buildReceiptAttachedMessage,
+  buildReceiptButtonLabel,
+  buildReceiptPickerMessage,
   decodeQuickAddCallbackData,
   encodeQuickAddCallbackData,
   parseQuickAddMessage,
   pickCompletionCongrats,
   QUICK_ADD_V2_PREFIX,
+  RECEIPT_NO_PHOTO_MESSAGE,
+  RECEIPT_NOT_EDITABLE_MESSAGE,
+  sanitizeReceiptCaption,
   type PayInstallmentItem,
+  type ReceiptPickerItem,
 } from './messages';
 import {
   createTelegramClient,
   downloadFile,
   getFile,
+  type SendMessageOptions,
   type TelegramClient,
   type TelegramUserLike,
 } from './telegram-api';
 
 export const PAY_LIST_LIMIT = 8;
+export const RECEIPT_PICKER_LIMIT = 6;
 
 /** Orders unpaid installments by urgency: overdue first, then due in the current Jalali month, then upcoming. */
 export function prioritizePayInstallments<T extends { id: number; dueDate: string }>(
@@ -83,6 +93,8 @@ interface TelegramMedia {
   duration?: number;
   file_size?: number;
   mime_type?: string;
+  width?: number;
+  height?: number;
 }
 
 interface TelegramMessage {
@@ -91,13 +103,132 @@ interface TelegramMessage {
   text?: string;
   voice?: TelegramMedia;
   audio?: TelegramMedia;
+  photo?: TelegramMedia[];
+  caption?: string;
+  message_id?: number;
 }
 
 interface TelegramCallbackQuery {
   id: string;
   from: TelegramUserLike;
   data?: string;
-  message?: { chat: { id: number }; message_id: number };
+  message?: {
+    chat: { id: number };
+    message_id: number;
+    reply_to_message?: TelegramMessage;
+  };
+}
+
+/** Picks the highest-resolution Telegram photo size (strictly from the verified update). */
+export function pickLargestPhoto<T extends TelegramMedia>(photos: T[] | undefined): T | null {
+  if (!Array.isArray(photos) || photos.length === 0) return null;
+  let best: T | null = null;
+  let bestScore = -1;
+  for (const photo of photos) {
+    if (!photo || typeof photo.file_id !== 'string' || !photo.file_id.trim()) continue;
+    const width = typeof photo.width === 'number' && photo.width > 0 ? photo.width : 0;
+    const height = typeof photo.height === 'number' && photo.height > 0 ? photo.height : 0;
+    const pixels = width * height;
+    const score = pixels > 0 ? pixels : typeof photo.file_size === 'number' ? photo.file_size : 0;
+    if (best === null || score >= bestScore) {
+      best = photo;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/** Extracts an explicit `#<installment_id>` reference from a caption (Persian digits accepted). */
+export function extractExplicitInstallmentId(caption: string): number | null {
+  const normalized = toEnglishDigits(caption);
+  const match = /#\s*(\d{1,12})/.exec(normalized);
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+async function saveReceiptAttachment(
+  db: D1Database,
+  installmentId: number,
+  fileId: string,
+  caption: string
+): Promise<boolean> {
+  const safeFileId = fileId.trim().slice(0, 256);
+  if (!safeFileId) return false;
+  const note = sanitizeReceiptCaption(caption);
+  if (note) {
+    await db
+      .prepare('UPDATE installments SET receipt_file_id = ?, receipt_note = ? WHERE id = ?')
+      .bind(safeFileId, note, installmentId)
+      .run();
+  } else {
+    await db
+      .prepare('UPDATE installments SET receipt_file_id = ? WHERE id = ?')
+      .bind(safeFileId, installmentId)
+      .run();
+  }
+  return true;
+}
+
+async function handlePhotoMessage(
+  c: Context<AppEnv>,
+  tg: TelegramClient,
+  user: { id: number; chat_id: number },
+  msg: TelegramMessage,
+  todayIso: string
+): Promise<void> {
+  const largest = pickLargestPhoto(msg.photo);
+  if (!largest) return;
+  const caption = sanitizeReceiptCaption(msg.caption);
+  const explicitId = extractExplicitInstallmentId(caption);
+
+  if (explicitId !== null) {
+    const access = await getInstallmentAccess(c.env.DB, explicitId, user.id);
+    if (access && (access.role === 'owner' || access.role === 'editor')) {
+      const saved = await saveReceiptAttachment(c.env.DB, explicitId, largest.file_id, caption);
+      if (saved) {
+        await tg.sendMessage(
+          msg.chat.id,
+          buildReceiptAttachedMessage(access.installment.plan_title, Boolean(caption))
+        );
+        return;
+      }
+    }
+    // Invalid / foreign / viewer-only target: fall through to the safe picker without mutating.
+  }
+
+  const editable = await getEditableInstallmentsForUser(c.env.DB, user.id);
+  const unpaid = prioritizePayInstallments(
+    editable
+      .filter((inst) => !inst.paid_at)
+      .map((inst) => ({ item: inst, id: inst.id, dueDate: inst.due_date })),
+    todayIso
+  ).map((entry) => entry.item);
+  const paid = editable
+    .filter((inst) => Boolean(inst.paid_at))
+    .sort((a, b) => String(b.paid_at).localeCompare(String(a.paid_at)) || b.id - a.id);
+  const items = [...unpaid, ...paid].slice(0, RECEIPT_PICKER_LIMIT);
+
+  const replyOptions: SendMessageOptions = msg.message_id ? { reply_to_message_id: msg.message_id } : {};
+  const pickerItems: ReceiptPickerItem[] = items.map((inst) => ({
+    id: inst.id,
+    title: inst.plan_title,
+    amount: inst.amount,
+    dueDate: inst.due_date,
+    paidAt: inst.paid_at,
+  }));
+  const text = buildReceiptPickerMessage(pickerItems);
+  if (items.length === 0) {
+    await tg.sendMessage(msg.chat.id, text, undefined, replyOptions);
+    return;
+  }
+  const keyboard = items.map((inst, idx) => [
+    {
+      text: buildReceiptButtonLabel(pickerItems[idx]),
+      callback_data: `rcpt:${inst.id}`,
+    },
+  ]);
+  await tg.sendMessage(msg.chat.id, text, { inline_keyboard: keyboard }, replyOptions);
 }
 
 interface TelegramUpdate {
@@ -259,6 +390,40 @@ export async function handleTelegramWebhook(
       name: getDisplayName(cq.from),
     });
     const data = cq.data ?? '';
+
+    if (data.startsWith('rcpt:')) {
+      const rawId = data.slice('rcpt:'.length);
+      const instId = /^\d+$/.test(rawId) ? Number(rawId) : NaN;
+      if (!Number.isSafeInteger(instId) || instId <= 0) {
+        await tg.answerCallbackQuery(cq.id, 'شناسه نامعتبر است.');
+        return c.json({ ok: true });
+      }
+      const access = await getInstallmentAccess(c.env.DB, instId, user2.id);
+      if (!access || access.role === 'viewer') {
+        await tg.answerCallbackQuery(cq.id, RECEIPT_NOT_EDITABLE_MESSAGE);
+        return c.json({ ok: true });
+      }
+      const replyMessage = cq.message?.reply_to_message;
+      const largest = pickLargestPhoto(replyMessage?.photo);
+      if (!largest) {
+        await tg.answerCallbackQuery(cq.id, RECEIPT_NO_PHOTO_MESSAGE);
+        return c.json({ ok: true });
+      }
+      const caption = sanitizeReceiptCaption(replyMessage?.caption);
+      const saved = await saveReceiptAttachment(c.env.DB, instId, largest.file_id, caption);
+      if (!saved) {
+        await tg.answerCallbackQuery(cq.id, RECEIPT_NO_PHOTO_MESSAGE);
+        return c.json({ ok: true });
+      }
+      await tg.answerCallbackQuery(cq.id, 'رسید پیوست شد ✅');
+      const confirmText = buildReceiptAttachedMessage(access.installment.plan_title, Boolean(caption));
+      if (cq.message) {
+        await tg.editMessageText(cq.message.chat.id, cq.message.message_id, confirmText, {
+          inline_keyboard: [],
+        });
+      }
+      return c.json({ ok: true });
+    }
 
     if (data.startsWith('payinfo:')) {
       const instId = Number(data.slice('payinfo:'.length));
@@ -506,6 +671,10 @@ export async function handleTelegramWebhook(
     chatId: msg.chat.id,
     name: getDisplayName(msg.from),
   });
+  if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+    await handlePhotoMessage(c, tg, user, msg, tehran.isoDate);
+    return c.json({ ok: true });
+  }
   const media = msg.voice ?? msg.audio;
   if (media) {
     await handleVoiceMessage(c, tg, msg.chat.id, media, tehran.isoDate);
