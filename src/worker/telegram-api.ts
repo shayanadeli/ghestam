@@ -21,6 +21,7 @@ export interface InlineKeyboardMarkup {
 
 export interface SendMessageOptions {
   link_preview_options?: { is_disabled?: boolean };
+  parse_mode?: 'HTML';
 }
 
 export interface TelegramClient {
@@ -35,7 +36,8 @@ export interface TelegramClient {
     chatId: number,
     messageId: number,
     text: string,
-    replyMarkup?: InlineKeyboardMarkup
+    replyMarkup?: InlineKeyboardMarkup,
+    options?: SendMessageOptions
   ): Promise<boolean>;
 }
 
@@ -67,6 +69,7 @@ export function createTelegramClient(
         chat_id: chatId,
         text,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        ...(options?.parse_mode ? { parse_mode: options.parse_mode } : {}),
         ...(options?.link_preview_options ? { link_preview_options: options.link_preview_options } : {}),
       });
     },
@@ -76,12 +79,14 @@ export function createTelegramClient(
         ...(text ? { text } : {}),
       });
     },
-    editMessageText(chatId, messageId, text, replyMarkup) {
+    editMessageText(chatId, messageId, text, replyMarkup, options) {
       return callApi('editMessageText', {
         chat_id: chatId,
         message_id: messageId,
         text,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        ...(options?.parse_mode ? { parse_mode: options.parse_mode } : {}),
+        ...(options?.link_preview_options ? { link_preview_options: options.link_preview_options } : {}),
       });
     },
   };

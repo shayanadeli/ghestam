@@ -9,6 +9,13 @@ import {
 } from '../src/worker/db';
 import { parseQuickAddMessage, pickCompletionCongrats, pickReminderMessage } from '../src/worker/messages';
 import {
+  buildOverdueReminderMessage,
+  buildPayInfoMessage,
+  buildPayListMessage,
+  escapeHtml,
+} from '../src/worker/messages';
+import { formatJalaliDate } from '../src/shared/jalali';
+import {
   formatToman,
   toPersianDigits,
 } from '../src/shared/persian';
@@ -101,6 +108,142 @@ describe('reminder and completion messages', () => {
 
   it('renders a completion congratulation containing the plan title', () => {
     expect(pickCompletionCongrats('گوشی موبایل')).toContain('گوشی موبایل');
+  });
+
+  it('renders copyable payment_info and escaped Sayadi check fields in standard reminders', () => {
+    const msg = pickReminderMessage(
+      {
+        title: 'گوشی <b>&"تست"</b>',
+        provider: 'store',
+        amount: 1_500_000,
+        daysBefore: 0,
+        planType: 'check',
+        sayadiId: 'SAY<1>&',
+        recipientName: 'فروشنده & شرکا',
+        paymentInfo: 'کارت: 6037\nشبا: <IR00> & IR01',
+      },
+      0
+    );
+    expect(msg).toContain('گوشی &lt;b&gt;&amp;"تست"&lt;/b&gt;');
+    expect(msg).not.toContain('گوشی <b>');
+    expect(msg).toContain('🆔 شناسه صیادی: SAY&lt;1&gt;&amp;');
+    expect(msg).toContain('👤 دریافت‌کننده: فروشنده &amp; شرکا');
+    expect(msg).toContain('💳 اطلاعات پرداخت:');
+    expect(msg).toContain('<code>کارت: 6037\nشبا: &lt;IR00&gt; &amp; IR01</code>');
+    expect(msg).toContain(formatToman(1_500_000));
+  });
+
+  it('omits payment and Sayadi extras when empty or when plan is not a check', () => {
+    const plain = pickReminderMessage(
+      {
+        title: 'وام',
+        provider: 'bank_loan',
+        amount: 2_000_000,
+        daysBefore: 1,
+        planType: 'installment',
+        sayadiId: 'IGNORED',
+        recipientName: 'IGNORED',
+        paymentInfo: '   ',
+      },
+      0
+    );
+    expect(plain).not.toContain('<code>');
+    expect(plain).not.toContain('شناسه صیادی');
+    expect(plain).not.toContain('اطلاعات پرداخت');
+    expect(plain).not.toContain('IGNORED');
+  });
+});
+
+describe('overdue, /pay and payinfo messages', () => {
+  it('escapes HTML in helper output', () => {
+    expect(escapeHtml('a < b & c > d')).toBe('a &lt; b &amp; c &gt; d');
+  });
+
+  it('builds overdue alerts with Jalali date, Persian days overdue, Sayadi fields and copyable payment info', () => {
+    const msg = buildOverdueReminderMessage({
+      title: 'چک <صیادی> & تست',
+      planType: 'check',
+      sayadiId: 'S&1',
+      recipientName: 'علی <رضا>',
+      paymentInfo: 'شبا: <IR00>&',
+      dueDate: '2026-12-20',
+      amount: 5_000_000,
+      daysOverdue: 3,
+    });
+    expect(msg).toContain('چک &lt;صیادی&gt; &amp; تست');
+    expect(msg).not.toContain('چک <صیادی>');
+    expect(msg).toContain(formatJalaliDate('2026-12-20', 'long'));
+    expect(msg).toContain(`${toPersianDigits(3)} روز`);
+    expect(msg).toContain(formatToman(5_000_000));
+    expect(msg).toContain('🆔 شناسه صیادی: S&amp;1');
+    expect(msg).toContain('👤 دریافت‌کننده: علی &lt;رضا&gt;');
+    expect(msg).toContain('<code>شبا: &lt;IR00&gt;&amp;</code>');
+  });
+
+  it('omits optional overdue blocks when absent or non-check', () => {
+    const msg = buildOverdueReminderMessage({
+      title: 'گوشی',
+      planType: 'installment',
+      sayadiId: 'NOPE',
+      recipientName: 'NOPE',
+      paymentInfo: '',
+      dueDate: '2026-12-21',
+      amount: 1_000_000,
+      daysOverdue: 1,
+    });
+    expect(msg).not.toContain('<code>');
+    expect(msg).not.toContain('NOPE');
+    expect(msg).toContain(formatToman(1_000_000));
+  });
+
+  it('builds /pay empty state and urgent list with badges and copyable info', () => {
+    expect(buildPayListMessage([], '2026-12-22')).toContain('هیچ قسط پرداخت‌نشده‌ای نداری');
+
+    const list = buildPayListMessage(
+      [
+        {
+          id: 1,
+          dueDate: '2026-12-20',
+          amount: 3_000_000,
+          title: 'گوشی <تست>',
+          planType: 'check',
+          sayadiId: 'S-1',
+          recipientName: 'فروشنده',
+          paymentInfo: 'کارت <6037> & شبا',
+        },
+        {
+          id: 2,
+          dueDate: '2026-12-25',
+          amount: 1_000_000,
+          title: 'پیش‌رو',
+          paymentInfo: '',
+        },
+      ],
+      '2026-12-22'
+    );
+    expect(list).toContain('⚠️ عقب‌افتاده');
+    expect(list).toContain('⏳ پیش‌رو');
+    expect(list).toContain('گوشی &lt;تست&gt;');
+    expect(list).not.toContain('گوشی <تست>');
+    expect(list).toContain('<code>کارت &lt;6037&gt; &amp; شبا</code>');
+    expect(list).toContain(formatToman(3_000_000));
+    expect(list).toContain('🆔 شناسه صیادی: S-1');
+    expect(list).toContain(formatJalaliDate('2026-12-20', 'long'));
+    expect(list).toContain('۲ مورد');
+  });
+
+  it('builds copyable payinfo message with escaped info and empty fallback', () => {
+    const info = buildPayInfoMessage({
+      title: 'چک <صیادی>',
+      paymentInfo: 'شبا: <IR00> & IR01',
+      dueDate: '2026-12-30',
+      amount: 4_000_000,
+    });
+    expect(info).toContain('چک &lt;صیادی&gt;');
+    expect(info).toContain('<code>شبا: &lt;IR00&gt; &amp; IR01</code>');
+    expect(info).toContain(formatJalaliDate('2026-12-30', 'long'));
+    expect(info).toContain(formatToman(4_000_000));
+    expect(buildPayInfoMessage({ title: 'x', paymentInfo: '  ' })).toContain('اطلاعات پرداختی ثبت نشده');
   });
 });
 

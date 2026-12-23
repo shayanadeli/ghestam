@@ -1,9 +1,14 @@
 /**
  * Persian reminder/celebration message templates and the natural-language quick-add parser.
  */
-import { JALALI_MONTH_NAMES, gregorianToJalali, jalaliToGregorianIso } from '../shared/jalali';
+import {
+  JALALI_MONTH_NAMES,
+  formatJalaliDate,
+  gregorianToJalali,
+  jalaliToGregorianIso,
+} from '../shared/jalali';
 import { formatToman, toEnglishDigits, toPersianDigits } from '../shared/persian';
-import type { ProviderId } from '../shared/types';
+import type { PlanType, ProviderId } from '../shared/types';
 
 export const TODAY_TEMPLATES: Record<ProviderId, string[]> = {
   bank_loan: [
@@ -79,11 +84,45 @@ export const LATER_TEMPLATES: string[] = [
   'فقط برای برنامه‌ریزی بهتر: {days} روز دیگه قسط «{title}» ({amount}) سررسید می‌شه.',
 ];
 
+/** Escapes user-provided text for Telegram HTML parse mode (text nodes only). */
+export function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export interface ReminderMessageContext {
   title: string;
   provider: string;
   amount: number;
   daysBefore: number;
+  planType?: PlanType | string;
+  sayadiId?: string;
+  recipientName?: string;
+  paymentInfo?: string;
+}
+
+function buildCheckExtraLines(planType?: string, sayadiId?: string, recipientName?: string): string[] {
+  if (planType !== 'check') return [];
+  const lines: string[] = [];
+  const sid = (sayadiId ?? '').trim();
+  const recipient = (recipientName ?? '').trim();
+  if (sid) lines.push(`🆔 شناسه صیادی: ${escapeHtml(sid)}`);
+  if (recipient) lines.push(`👤 دریافت‌کننده: ${escapeHtml(recipient)}`);
+  return lines;
+}
+
+function buildPaymentInfoBlock(paymentInfo?: string): string[] {
+  const info = (paymentInfo ?? '').trim();
+  if (!info) return [];
+  return ['💳 اطلاعات پرداخت:', `<code>${escapeHtml(info)}</code>`];
+}
+
+function appendExtraBlocks(base: string, blocks: string[][]): string {
+  const nonEmpty = blocks.filter((b) => b.length > 0);
+  if (nonEmpty.length === 0) return base;
+  return `${base}\n\n${nonEmpty.map((b) => b.join('\n')).join('\n\n')}`;
 }
 
 export function pickReminderMessage(
@@ -91,6 +130,7 @@ export function pickReminderMessage(
   seed: number = Math.floor(Math.random() * 1000)
 ): string {
   const amountText = formatToman(ctx.amount);
+  const safeTitle = escapeHtml(ctx.title);
   let template: string;
   if (ctx.daysBefore <= 0) {
     const list = TODAY_TEMPLATES[ctx.provider as ProviderId] ?? TODAY_TEMPLATES.other;
@@ -101,10 +141,89 @@ export function pickReminderMessage(
   } else {
     template = LATER_TEMPLATES[Math.abs(seed) % LATER_TEMPLATES.length];
   }
-  return template
-    .replace(/\{title\}/g, ctx.title)
+  const message = template
+    .replace(/\{title\}/g, safeTitle)
     .replace(/\{amount\}/g, amountText)
     .replace(/\{days\}/g, toPersianDigits(ctx.daysBefore));
+  return appendExtraBlocks(message, [
+    buildCheckExtraLines(ctx.planType, ctx.sayadiId, ctx.recipientName),
+    buildPaymentInfoBlock(ctx.paymentInfo),
+  ]);
+}
+
+export interface OverdueReminderContext {
+  title: string;
+  planType?: PlanType | string;
+  sayadiId?: string;
+  recipientName?: string;
+  paymentInfo?: string;
+  dueDate: string;
+  amount: number;
+  daysOverdue: number;
+}
+
+export function buildOverdueReminderMessage(ctx: OverdueReminderContext): string {
+  const lines = [
+    `⚠️ قسط «${escapeHtml(ctx.title)}» از موعد گذشته!`,
+    '',
+    `📅 سررسید: ${formatJalaliDate(ctx.dueDate, 'long')}`,
+    `⏳ تأخیر: ${toPersianDigits(Math.max(0, ctx.daysOverdue))} روز`,
+    `💰 مبلغ: ${formatToman(ctx.amount)}`,
+  ];
+  return appendExtraBlocks(lines.join('\n'), [
+    buildCheckExtraLines(ctx.planType, ctx.sayadiId, ctx.recipientName),
+    buildPaymentInfoBlock(ctx.paymentInfo),
+  ]);
+}
+
+export interface PayInstallmentItem {
+  id: number;
+  dueDate: string;
+  amount: number;
+  title: string;
+  planType?: string;
+  sayadiId?: string;
+  recipientName?: string;
+  paymentInfo?: string;
+}
+
+export function buildPayListMessage(items: PayInstallmentItem[], todayIso: string): string {
+  if (items.length === 0) {
+    return '🎉 هیچ قسط پرداخت‌نشده‌ای نداری! همه‌چیز صاف و تمیزه.';
+  }
+  const blocks = items.map((item, idx) => {
+    const overdue = item.dueDate < todayIso;
+    const badge = overdue ? '⚠️ عقب‌افتاده' : item.dueDate === todayIso ? '📅 امروز' : '⏳ پیش‌رو';
+    const lines = [
+      `${toPersianDigits(idx + 1)}. ${escapeHtml(item.title)} — ${badge}`,
+      `📅 سررسید: ${formatJalaliDate(item.dueDate, 'long')}`,
+      `💰 مبلغ: ${formatToman(item.amount)}`,
+    ];
+    lines.push(...buildCheckExtraLines(item.planType, item.sayadiId, item.recipientName));
+    const info = (item.paymentInfo ?? '').trim();
+    if (info) {
+      lines.push('💳 اطلاعات پرداخت:', `<code>${escapeHtml(info)}</code>`);
+    }
+    return lines.join('\n');
+  });
+  return `💳 قسط‌های پرداخت‌نشده (${toPersianDigits(items.length)} مورد):\n\n${blocks.join('\n\n')}`;
+}
+
+export function buildPayInfoMessage(ctx: {
+  title: string;
+  paymentInfo: string;
+  dueDate?: string;
+  amount?: number;
+}): string {
+  const info = ctx.paymentInfo.trim();
+  if (!info) {
+    return `برای «${escapeHtml(ctx.title)}» اطلاعات پرداختی ثبت نشده است.`;
+  }
+  const lines = [`💳 اطلاعات پرداخت «${escapeHtml(ctx.title)}»:`];
+  if (ctx.dueDate) lines.push(`📅 سررسید: ${formatJalaliDate(ctx.dueDate, 'long')}`);
+  if (typeof ctx.amount === 'number') lines.push(`💰 مبلغ: ${formatToman(ctx.amount)}`);
+  lines.push('', `<code>${escapeHtml(info)}</code>`);
+  return lines.join('\n');
 }
 
 export function pickCompletionCongrats(planTitle: string): string {

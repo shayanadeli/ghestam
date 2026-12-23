@@ -1,6 +1,6 @@
 /**
- * Telegram Bot webhook handler: commands (/start, /month, /next, /link),
- * inline callbacks (paid:, snooze:, qadd:, qcancel) and natural-language quick add.
+ * Telegram Bot webhook handler: commands (/start, /month, /next, /pay, /link),
+ * inline callbacks (paid:, snooze:, payinfo:, qadd:, qcancel) and natural-language quick add.
  */
 import type { Context } from 'hono';
 import {
@@ -15,8 +15,41 @@ import {
 import { formatToman, PROVIDER_TEMPLATES, toPersianDigits } from '../shared/persian';
 import type { AppEnv, DbRow } from '../shared/types';
 import { getInstallmentsForUser, upsertTelegramUser } from './db';
-import { parseQuickAddMessage, pickCompletionCongrats } from './messages';
+import {
+  buildPayInfoMessage,
+  buildPayListMessage,
+  parseQuickAddMessage,
+  pickCompletionCongrats,
+  type PayInstallmentItem,
+} from './messages';
 import { createTelegramClient, type TelegramClient, type TelegramUserLike } from './telegram-api';
+
+export const PAY_LIST_LIMIT = 8;
+
+/** Orders unpaid installments by urgency: overdue first, then due in the current Jalali month, then upcoming. */
+export function prioritizePayInstallments<T extends { id: number; dueDate: string }>(
+  items: T[],
+  todayIso: string
+): T[] {
+  const todayJ = gregorianToJalali(todayIso);
+  const currentKey = getJalaliMonthKey(todayJ.jy, todayJ.jm);
+  return items
+    .map((item) => {
+      let group = 2;
+      if (item.dueDate < todayIso) {
+        group = 0;
+      } else {
+        const j = gregorianToJalali(item.dueDate);
+        if (getJalaliMonthKey(j.jy, j.jm) === currentKey) group = 1;
+      }
+      return { item, group };
+    })
+    .sort(
+      (a, b) =>
+        a.group - b.group || a.item.dueDate.localeCompare(b.item.dueDate) || a.item.id - b.item.id
+    )
+    .map((entry) => entry.item);
+}
 
 export function getDisplayName(from?: TelegramUserLike): string {
   if (!from) return 'کاربر قسطم';
@@ -67,9 +100,44 @@ export async function handleTelegramWebhook(
     });
     const data = cq.data ?? '';
 
+    if (data.startsWith('payinfo:')) {
+      const instId = Number(data.slice('payinfo:'.length));
+      if (!Number.isInteger(instId) || instId <= 0) {
+        await tg.answerCallbackQuery(cq.id, 'شناسه نامعتبر است.');
+        return c.json({ ok: true });
+      }
+      const row = (await c.env.DB.prepare(
+        `SELECT i.id, i.due_date, i.amount, i.paid_at,
+                p.title AS plan_title, p.plan_type, p.sayadi_id, p.recipient_name, p.payment_info
+         FROM installments i
+         INNER JOIN plans p ON p.id = i.plan_id
+         WHERE i.id = ? AND p.user_id = ?`
+      )
+        .bind(instId, user2.id)
+        .first()) as DbRow | null;
+      if (!row) {
+        await tg.answerCallbackQuery(cq.id, 'قسط پیدا نشد.');
+        return c.json({ ok: true });
+      }
+      const info = String(row.payment_info ?? '').trim();
+      if (!info) {
+        await tg.answerCallbackQuery(cq.id, 'اطلاعات پرداختی برای این قسط ثبت نشده است.');
+        return c.json({ ok: true });
+      }
+      const text = buildPayInfoMessage({
+        title: String(row.plan_title),
+        paymentInfo: info,
+        dueDate: String(row.due_date),
+        amount: Number(row.amount),
+      });
+      await tg.answerCallbackQuery(cq.id, 'اطلاعات پرداخت ارسال شد 💳');
+      await tg.sendMessage(user2.chat_id, text, undefined, { parse_mode: 'HTML' });
+      return c.json({ ok: true });
+    }
+
     if (data.startsWith('paid:')) {
       const instId = Number(data.slice('paid:'.length));
-      if (!Number.isInteger(instId)) {
+      if (!Number.isInteger(instId) || instId <= 0) {
         await tg.answerCallbackQuery(cq.id, 'شناسه نامعتبر است.');
         return c.json({ ok: true });
       }
@@ -111,8 +179,8 @@ export async function handleTelegramWebhook(
     }
 
     if (data.startsWith('snooze:')) {
-      const instId = Number(data.slice('snooze:'.length));
-      if (!Number.isInteger(instId)) {
+      const instId = Number(data.slice('snooze:'.length).split(':')[0]);
+      if (!Number.isInteger(instId) || instId <= 0) {
         await tg.answerCallbackQuery(cq.id, 'شناسه نامعتبر است.');
         return c.json({ ok: true });
       }
@@ -233,6 +301,7 @@ export async function handleTelegramWebhook(
 دستورهای کاربردی:
 /month — جمع و لیست قسط‌های این ماه
 /next — ۳ قسط بعدی
+/pay — قسط‌های پرداخت‌نشده و اطلاعات پرداخت
 /link — لینک ورود به نسخه PWA بیرون تلگرام
 
 یا یه پیام ساده بفرست مثل: «گوشی ۱۲ ماهه ماهی ۳ میلیون از اول آذر»`,
@@ -295,6 +364,44 @@ ${lines.join('\n\n')}`
     return c.json({ ok: true });
   }
 
+  if (cmd === '/pay') {
+    const { results: payRows } = await c.env.DB.prepare(
+      `SELECT i.id, i.due_date, i.amount, i.paid_at,
+              p.title AS plan_title, p.plan_type, p.sayadi_id, p.recipient_name, p.payment_info
+       FROM installments i
+       INNER JOIN plans p ON p.id = i.plan_id
+       WHERE p.user_id = ? AND p.archived = 0 AND i.paid_at IS NULL
+       ORDER BY i.due_date ASC, i.id ASC`
+    )
+      .bind(user.id)
+      .all();
+    const allItems: PayInstallmentItem[] = ((payRows ?? []) as DbRow[]).map((r) => ({
+      id: Number(r.id),
+      dueDate: String(r.due_date),
+      amount: Number(r.amount),
+      title: String(r.plan_title),
+      planType: String(r.plan_type ?? 'installment'),
+      sayadiId: String(r.sayadi_id ?? ''),
+      recipientName: String(r.recipient_name ?? ''),
+      paymentInfo: String(r.payment_info ?? ''),
+    }));
+    const items = prioritizePayInstallments(allItems, tehran.isoDate).slice(0, PAY_LIST_LIMIT);
+    const text = buildPayListMessage(items, tehran.isoDate);
+    if (items.length === 0) {
+      await tg.sendMessage(msg.chat.id, text);
+      return c.json({ ok: true });
+    }
+    const keyboard = items.map((item) => {
+      const row = [{ text: '✅ پرداخت شد', callback_data: `paid:${item.id}` }];
+      if ((item.paymentInfo ?? '').trim()) {
+        row.push({ text: '💳 اطلاعات پرداخت', callback_data: `payinfo:${item.id}` });
+      }
+      return row;
+    });
+    await tg.sendMessage(msg.chat.id, text, { inline_keyboard: keyboard }, { parse_mode: 'HTML' });
+    return c.json({ ok: true });
+  }
+
   if (cmd === '/link') {
     const loginUrl = `${appUrl}/u/${user.login_token}`;
     await tg.sendMessage(
@@ -351,7 +458,7 @@ ${parsed.paidCount > 0 ? 'قسط بعدی' : 'اولین سررسید'}: ${forma
 
   await tg.sendMessage(
     msg.chat.id,
-    'متوجه نشدم 😅 می‌تونی از دستورهای /month، /next، /link استفاده کنی یا مثل این بنویسی:\n«گوشی ۱۲ ماهه ماهی ۳ میلیون از اول آذر»'
+    'متوجه نشدم 😅 می‌تونی از دستورهای /month، /next، /pay، /link استفاده کنی یا مثل این بنویسی:\n«گوشی ۱۲ ماهه ماهی ۳ میلیون از اول آذر»'
   );
   return c.json({ ok: true });
 }
