@@ -280,6 +280,7 @@ describe('Worker local integration (wrangler dev --local + isolated D1)', () => 
     for (const [method, url] of [
       ['GET', '/api/me'],
       ['GET', '/api/plans'],
+      ['GET', '/api/analytics'],
       ['POST', '/api/plans'],
       ['PATCH', '/api/plans/1'],
       ['DELETE', '/api/plans/1'],
@@ -1545,5 +1546,96 @@ describe('Worker local integration (wrangler dev --local + isolated D1)', () => 
     const expired = await req('POST', '/auth/link', { body: { token: 'f'.repeat(64) } });
     expect(expired.status).toBe(401);
     expect(expired.text).toContain('منقضی');
+  }, 30_000);
+
+  it('18. GET /api/analytics returns authenticated live analytics, excludes archived plans, and isolates users', async () => {
+    // Unauthenticated access is rejected with the standard envelope and no-store.
+    const unauth = await req('GET', '/api/analytics');
+    expectErrorEnvelope(unauth, 401, 'UNAUTHORIZED');
+    expect(unauth.cacheControl).toContain('no-store');
+
+    const baseline = await req('GET', '/api/analytics', { token: state.bearer });
+    expect(baseline.status).toBe(200);
+    expect(baseline.cacheControl).toContain('no-store');
+    expect(baseline.json.today_iso).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(new Date(baseline.json.generated_at).toISOString()).toBe(baseline.json.generated_at);
+    expect(baseline.json.red_month_threshold).toBe(0.5);
+    expect(baseline.json.months).toHaveLength(12);
+    for (const month of baseline.json.months) {
+      expect(month).toMatchObject({
+        month_key: expect.stringMatching(/^1\d{3}-\d{2}$/),
+        jalali_year: expect.any(Number),
+        jalali_month: expect.any(Number),
+        total_amount: expect.any(Number),
+        paid_amount: expect.any(Number),
+        unpaid_amount: expect.any(Number),
+        installment_count: expect.any(Number),
+        is_red_month: expect.any(Boolean),
+      });
+      expect(['safe', 'warning', 'danger']).toContain(month.status);
+      expect(month.total_amount).toBe(month.paid_amount + month.unpaid_amount);
+    }
+    expect(baseline.json.freedom).toMatchObject({
+      is_debt_free: expect.any(Boolean),
+      total_remaining_debt: expect.any(Number),
+      total_paid_debt: expect.any(Number),
+      days_remaining: expect.any(Number),
+      progress_percent: expect.any(Number),
+    });
+    expect(baseline.json.freedom.total_remaining_debt + baseline.json.freedom.total_paid_debt).toBeGreaterThan(0);
+
+    const me = await req('GET', '/api/me', { token: state.bearer });
+    expect(baseline.json.monthly_income).toBe(me.json.user.monthly_income);
+
+    // A newly created active plan is included in analytics; archiving it removes its impact.
+    const probeAmount = 7_777_000;
+    const createdProbe = await req('POST', '/api/plans', {
+      token: state.bearer,
+      body: {
+        title: 'Analytics archive probe',
+        next_due_date: baseline.json.today_iso,
+        default_amount: probeAmount,
+        installment_count: 3,
+        paid_count: 0,
+      },
+    });
+    expect(createdProbe.status).toBe(201);
+    const probePlanId = createdProbe.json.planId as number;
+
+    const withProbe = await req('GET', '/api/analytics', { token: state.bearer });
+    expect(withProbe.status).toBe(200);
+    expect(withProbe.json.months[0].total_amount).toBe(baseline.json.months[0].total_amount + probeAmount);
+    expect(withProbe.json.freedom.total_remaining_debt).toBe(
+      baseline.json.freedom.total_remaining_debt + probeAmount * 3
+    );
+
+    const archivedProbe = await req('PATCH', `/api/plans/${probePlanId}`, {
+      token: state.bearer,
+      body: { archived: true },
+    });
+    expect(archivedProbe.status).toBe(200);
+
+    const afterArchive = await req('GET', '/api/analytics', { token: state.bearer });
+    expect(afterArchive.status).toBe(200);
+    expect(afterArchive.cacheControl).toContain('no-store');
+    expect(afterArchive.json.months).toEqual(baseline.json.months);
+    expect(afterArchive.json.freedom).toEqual(baseline.json.freedom);
+
+    // User 2 has no plans: no cross-user leakage from user 1's active plans.
+    const other = await req('GET', '/api/analytics', { token: state.bearer2 });
+    expect(other.status).toBe(200);
+    expect(other.cacheControl).toContain('no-store');
+    expect(other.json.months).toHaveLength(12);
+    expect(other.json.months.every((m: any) => m.total_amount === 0 && m.installment_count === 0)).toBe(true);
+    expect(other.json.freedom).toMatchObject({
+      is_debt_free: true,
+      debt_free_date: null,
+      days_remaining: 0,
+      total_remaining_debt: 0,
+      total_paid_debt: 0,
+      progress_percent: 100,
+      next_relief: null,
+      relief_milestones: [],
+    });
   }, 30_000);
 });

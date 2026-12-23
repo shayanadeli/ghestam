@@ -170,6 +170,40 @@ export async function getPlansForUser(db: D1Database, userId: number): Promise<P
   return (results ?? []).map((r) => mapPlanRow(r as DbRow));
 }
 
+export interface ActiveAnalyticsData {
+  plans: Plan[];
+  installments: Installment[];
+}
+
+/** Fetches non-archived plans and their installments, strictly scoped to one user. */
+export async function getActivePlansAndInstallments(
+  db: D1Database,
+  userId: number
+): Promise<ActiveAnalyticsData> {
+  const [plansRes, installmentsRes] = await Promise.all([
+    db
+      .prepare('SELECT * FROM plans WHERE user_id = ? AND archived = 0 ORDER BY created_at DESC, id DESC')
+      .bind(userId)
+      .all(),
+    db
+      .prepare(
+        `SELECT i.id, i.plan_id, i.due_date, i.amount, i.paid_at, i.snoozed_until,
+                i.receipt_note, i.receipt_file_id,
+                p.title AS plan_title, p.provider, p.archived
+         FROM installments i
+         INNER JOIN plans p ON p.id = i.plan_id
+         WHERE p.user_id = ? AND p.archived = 0
+         ORDER BY i.due_date ASC, i.id ASC`
+      )
+      .bind(userId)
+      .all(),
+  ]);
+  return {
+    plans: (plansRes.results ?? []).map((r) => mapPlanRow(r as DbRow)),
+    installments: (installmentsRes.results ?? []).map((r) => mapInstallmentRow(r as DbRow)),
+  };
+}
+
 export async function getInstallmentsForUser(db: D1Database, userId: number): Promise<Installment[]> {
   const { results } = await db
     .prepare(

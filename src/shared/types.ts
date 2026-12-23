@@ -125,5 +125,65 @@ export type AppEnv = {
   Variables: AppVariables;
 };
 
+export type MonthlyLoadStatus = 'safe' | 'warning' | 'danger';
+
+export interface MonthlyLoadBucket {
+  month_key: string;
+  label: string;
+  jalali_year: number;
+  jalali_month: number;
+  total_amount: number;
+  paid_amount: number;
+  unpaid_amount: number;
+  installment_count: number;
+  income_ratio: number | null;
+  status: MonthlyLoadStatus;
+  is_red_month: boolean;
+}
+
+export interface ReliefMilestone {
+  month_key: string;
+  label: string;
+  freed_amount: number;
+  finished_plan_titles: string[];
+}
+
+export interface DebtFreedomSummary {
+  is_debt_free: boolean;
+  debt_free_date: string | null;
+  debt_free_jalali: string | null;
+  days_remaining: number;
+  total_remaining_debt: number;
+  total_paid_debt: number;
+  progress_percent: number;
+  next_relief: ReliefMilestone | null;
+  relief_milestones: ReliefMilestone[];
+}
+
+export interface AnalyticsResponse {
+  generated_at: string;
+  today_iso: string;
+  monthly_income: number | null;
+  red_month_threshold: number;
+  months: MonthlyLoadBucket[];
+  freedom: DebtFreedomSummary;
+}
+
+export interface SimulationDraft {
+  title?: string;
+  amount: number;
+  installment_count: number;
+  first_due_date: string;
+  interval_months: number;
+}
+
+export interface SimulationResult {
+  months: MonthlyLoadBucket[];
+  red_months_count: number;
+  new_red_months_count: number;
+  max_ratio: number | null;
+  verdict: 'safe' | 'caution' | 'risky';
+}
+
 /** A D1 row with loosely-typed columns. */
 export type DbRow = Record<string, unknown>;

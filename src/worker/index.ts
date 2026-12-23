@@ -8,10 +8,16 @@ import type { Context } from 'hono';
 import {
   generateInProgressInstallments,
   generateInstallmentDates,
+  getTehranNow,
   isValidIsoDate,
 } from '../shared/jalali';
+import {
+  buildMonthlyLoad,
+  calculateDebtFreedom,
+  RED_MONTH_THRESHOLD,
+} from '../shared/analytics';
 import { THEME_MAP } from '../shared/persian';
-import type { AppEnv, DbRow, Env, User } from '../shared/types';
+import type { AnalyticsResponse, AppEnv, DbRow, Env, User } from '../shared/types';
 import {
   consumeAuthToken,
   createSession,
@@ -24,6 +30,7 @@ import {
   SESSION_COOKIE_NAME,
 } from './auth';
 import {
+  getActivePlansAndInstallments,
   getInstallmentsForUser,
   getPlansForUser,
   getUserByLoginToken,
@@ -480,6 +487,24 @@ function createApp() {
     const user = c.get('user');
     const data = await loadPlansAndInstallments(c.env.DB, user.id);
     return c.json(data);
+  });
+
+  app.get('/api/analytics', async (c) => {
+    const user = c.get('user');
+    const { plans, installments } = await getActivePlansAndInstallments(c.env.DB, user.id);
+    const todayIso = getTehranNow().isoDate;
+    const monthlyIncome = user.monthly_income;
+    const months = buildMonthlyLoad(installments, monthlyIncome, todayIso);
+    const freedom = calculateDebtFreedom(plans, installments, todayIso);
+    const response: AnalyticsResponse = {
+      generated_at: new Date().toISOString(),
+      today_iso: todayIso,
+      monthly_income: monthlyIncome,
+      red_month_threshold: RED_MONTH_THRESHOLD,
+      months,
+      freedom,
+    };
+    return c.json(response);
   });
 
   app.post('/api/plans', async (c) => {

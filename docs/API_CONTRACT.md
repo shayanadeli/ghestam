@@ -254,6 +254,7 @@ failures leave the database unchanged; writes use compensating cleanup so a writ
 |---|---|---|---|
 | GET | `/api/me` | ✔ | Current user + `devAuthBypass` |
 | GET | `/api/plans` | ✔ | All plans + installments of the user |
+| GET | `/api/analytics` | ✔ | Shared financial intelligence: monthly load, debt freedom, relief milestones |
 | POST | `/api/plans` | ✔ | Create plan |
 | PATCH | `/api/plans/:id` | ✔ | Update plan (incl. v2 fields) |
 | DELETE | `/api/plans/:id` | ✔ | Delete plan (cascades installments) |
@@ -379,6 +380,93 @@ PIN format: 4–8 digits (Persian or ASCII digits, normalized to ASCII).
 - `GET /api/backup/export` → §3.5.
 - `POST /api/backup/import` → body backup (`plans` 1–200); returns `200 { "importedCount": number, "plans": Plan[], "installments": Installment[] }`. Existing validation messages/statuses preserved.
 
+### 5.10 `GET /api/analytics` (new — authenticated)
+
+Returns the shared financial intelligence payload for the authenticated user. Authentication follows §2 (Bearer token,
+session cookie, Telegram `X-Telegram-Init-Data`, or local dev bypass); unauthenticated requests → `401 UNAUTHORIZED`.
+Every response includes `Cache-Control: no-store`.
+
+**Scope:** Only the caller's **non-archived** plans and their installments participate. Archived plans (and their
+installments) are excluded from both monthly load and debt-freedom calculations. Money values are integer Toman; dates
+are Gregorian ISO `YYYY-MM-DD`; timestamps are ISO-8601 UTC.
+
+**200 response (`AnalyticsResponse`)**
+
+```json
+{
+  "generated_at": "2026-12-23T08:30:00.000Z",
+  "today_iso": "2026-12-23",
+  "monthly_income": 25000000,
+  "red_month_threshold": 0.5,
+  "months": [
+    {
+      "month_key": "1405-10",
+      "label": "دی ۱۴۰۵",
+      "jalali_year": 1405,
+      "jalali_month": 10,
+      "total_amount": 9500000,
+      "paid_amount": 3000000,
+      "unpaid_amount": 6500000,
+      "installment_count": 3,
+      "income_ratio": 0.38,
+      "status": "warning",
+      "is_red_month": false
+    }
+  ],
+  "freedom": {
+    "is_debt_free": false,
+    "debt_free_date": "2027-03-21",
+    "debt_free_jalali": "۱ فروردین ۱۴۰۶",
+    "days_remaining": 88,
+    "total_remaining_debt": 11000000,
+    "total_paid_debt": 3000000,
+    "progress_percent": 21,
+    "next_relief": {
+      "month_key": "1406-01",
+      "label": "فروردین ۱۴۰۶",
+      "freed_amount": 5000000,
+      "finished_plan_titles": ["گوشی موبایل"]
+    },
+    "relief_milestones": [
+      {
+        "month_key": "1406-01",
+        "label": "فروردین ۱۴۰۶",
+        "freed_amount": 5000000,
+        "finished_plan_titles": ["گوشی موبایل"]
+      }
+    ]
+  }
+}
+```
+
+**Fields and rules**
+
+| Field | Rules |
+|---|---|
+| `generated_at` | Server UTC time (`new Date().toISOString()`). |
+| `today_iso` | Current date in Asia/Tehran (`YYYY-MM-DD`). |
+| `monthly_income` | `User.monthly_income` (integer ≥ 0 or `null`). |
+| `red_month_threshold` | Always `0.5`. |
+| `months` | Exactly 12 consecutive Jalali months starting at the current Tehran Jalali month (`month_key` = `YYYY-MM`, zero-padded month). Installments are grouped by the Jalali month of `due_date` (handles leap-year Esfand 29/30). `total_amount` = sum of all installments in the month; `paid_amount` = sum with `paid_at !== null`; `unpaid_amount = total_amount - paid_amount`; `installment_count` = number of installments. `label` is Persian month name + Persian-digit Jalali year (e.g. `دی ۱۴۰۵`). |
+| `income_ratio` | `round4(total_amount / monthly_income)` when `monthly_income` is a positive number; otherwise `null`. |
+| `status` | If `income_ratio` is `null` → `safe`. Else `< 0.35` → `safe`; `0.35 ≤ ratio ≤ 0.50` → `warning`; `> 0.50` → `danger`. |
+| `is_red_month` | `true` iff `income_ratio !== null && income_ratio > 0.5` (matches `status === "danger"`). |
+| `freedom.is_debt_free` | `true` when no active installment is unpaid. |
+| `freedom.debt_free_date` | Latest `due_date` among active unpaid installments, or `null` if debt-free. |
+| `freedom.debt_free_jalali` | Persian long Jalali date of `debt_free_date` (e.g. `۱ فروردین ۱۴۰۶`), or `null`. |
+| `freedom.days_remaining` | Whole days from `today_iso` to `debt_free_date`, clamped to `≥ 0`; `0` when debt-free. |
+| `freedom.total_paid_debt` / `total_remaining_debt` | Sum of paid / unpaid amounts across active installments. |
+| `freedom.progress_percent` | Integer `0..100`: `round(paid / (paid + remaining) * 100)`; `100` when there is no debt at all. |
+| `freedom.relief_milestones` | For each active plan with unpaid installments: the Jalali month **after** its final unpaid installment is the month where `default_amount` is freed. Plans sharing that relief month are grouped (sum `freed_amount`, ordered `finished_plan_titles`), milestones sorted chronologically by `month_key`. |
+| `freedom.next_relief` | Earliest relief milestone whose `month_key` is `>=` the current Tehran Jalali month, or `null` if none. |
+
+**Simulation semantics (shared client/server engine, no REST endpoint yet):** `simulateNewPlan` overlays a hypothetical
+plan's installments (generated with the same Jalali month stepping as `POST /api/plans`, with `interval_months`) onto
+copies of the current buckets, recomputes `total_amount`, `unpaid_amount`, `income_ratio`, `status`, and `is_red_month`,
+and returns `months`, `red_months_count`, `new_red_months_count` (months that became red), `max_ratio` (max non-null
+`income_ratio`, else `null`), and `verdict`: `caution` when `monthly_income` is `null` or `≤ 0`; else `risky` when
+`red_months_count > 0` (`max_ratio > 0.5`); else `caution` when `max_ratio >= 0.35`; else `safe`.
+
 ---
 
 ## 6. Worker routing rules (parity)
@@ -426,3 +514,4 @@ PIN format: 4–8 digits (Persian or ASCII digits, normalized to ASCII).
 |---|---|---|---|
 | 2026-12-21 | v2 Phase 1 | Initial v2 contract: Bearer auth, PIN, plan v2 fields, error codes, receipt fields | ghestam-owner |
 | 2026-12-22 | v2 Phase 1 (QA fixes) | Documented strict validation (dates/numbers/JSON-object bodies), atomic backup import requiring `version` 1/2 with full pre-validation, `/api/*` JSON 404 fallback + `no-store` on `/api/auth/token`, legacy `remind_days` filtering | ghestam-owner |
+| 2026-12-23 | v2 Phase 2 (Step 2) | Added `GET /api/analytics` (auth, `no-store`, 12-month Jalali monthly load, income thresholds, debt-freedom summary + relief milestones) and shared simulation rules | ghestam-owner |
