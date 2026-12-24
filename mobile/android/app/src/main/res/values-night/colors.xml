@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Ghestam navy dark brand tokens for native launch/splash surfaces. -->
+    <color name="launch_background">#12161D</color>
+    <color name="normal_background">#12161D</color>
+</resources>

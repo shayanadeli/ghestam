@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ghestam original monochrome/themed icon (Android 13+); system tints this alpha mask. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Calendar binder tabs. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M41,28 A3,3 0 0 1 44,25 A3,3 0 0 1 47,28 V34 A3,3 0 0 1 44,37 A3,3 0 0 1 41,34 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M61,28 A3,3 0 0 1 64,25 A3,3 0 0 1 67,28 V34 A3,3 0 0 1 64,37 A3,3 0 0 1 61,34 Z" />
+    <!-- Rounded installment card outline. -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M43,32 H65 A9,9 0 0 1 74,41 V67 A9,9 0 0 1 65,76 H43 A9,9 0 0 1 34,67 V41 A9,9 0 0 1 43,32 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4" />
+    <!-- Card header line. -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M44,43 H64"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round" />
+    <!-- Paid installment checkmark. -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46,58 L52,64 L64,50"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

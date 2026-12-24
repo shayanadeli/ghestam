@@ -17,5 +17,5 @@ class ApiConfig {
   static const String supportTelegram = '@ghestmbot';
 
   /// User-visible app version (keep in sync with pubspec.yaml).
-  static const String appVersion = '1.0.0';
+  static const String appVersion = '2.0.0';
 }
