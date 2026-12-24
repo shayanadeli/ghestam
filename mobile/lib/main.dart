@@ -1,23 +1,29 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
 import 'core/api/api_client.dart';
 import 'core/config.dart';
+import 'core/storage/offline_cache.dart';
 import 'core/storage/prefs_store.dart';
 import 'core/storage/secure_store.dart';
 import 'core/theme/theme_controller.dart';
 import 'data/repositories/auth_repository.dart';
+import 'data/repositories/plans_repository.dart';
+import 'data/repositories/settings_repository.dart';
 import 'features/auth/auth_controller.dart';
+import 'features/plans/plans_controller.dart';
+import 'features/settings/settings_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   final prefs = await SharedPreferences.getInstance();
   final prefsStore = PrefsStore(prefs);
+  final offlineCache = OfflineCache(prefsStore);
   final themeController = ThemeController(prefsStore);
   final secureStore = SecureStore();
 
@@ -31,13 +37,31 @@ Future<void> main() async {
     client: apiClient,
     secureStore: secureStore,
   );
+  final plansRepository = PlansRepository(client: apiClient);
+  final settingsRepository = SettingsRepository(client: apiClient);
+
+  final plansController = PlansController(
+    repository: plansRepository,
+    offlineCache: offlineCache,
+  );
 
   final authController = AuthController(
     repository: authRepository,
     secureStore: secureStore,
     prefsStore: prefsStore,
     themeController: themeController,
+    offlineCache: offlineCache,
   );
+
+  final settingsController = SettingsController(
+    repository: settingsRepository,
+    authController: authController,
+    themeController: themeController,
+    isOffline: () => plansController.offline,
+  );
+
+  // Logout / 401 wipes in-memory and cached plans immediately.
+  authController.onLocalDataWiped = plansController.clearAfterLogout;
 
   // Global logout ONLY on authenticated 401 UNAUTHORIZED.
   apiClient.onUnauthorized = authController.handleSessionExpired;
@@ -46,6 +70,8 @@ Future<void> main() async {
     GhestamApp(
       themeController: themeController,
       authController: authController,
+      plansController: plansController,
+      settingsController: settingsController,
     ),
   );
 

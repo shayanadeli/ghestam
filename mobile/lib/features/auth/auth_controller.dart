@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../core/api/api_error.dart';
+import '../../core/storage/offline_cache.dart';
 import '../../core/storage/prefs_store.dart';
 import '../../core/storage/secure_store.dart';
 import '../../core/theme/theme_controller.dart';
@@ -15,12 +16,17 @@ class AuthController extends ChangeNotifier {
     required this.secureStore,
     required this.prefsStore,
     required this.themeController,
+    this.offlineCache,
   });
 
   final AuthRepository repository;
   final SecureStore secureStore;
   final PrefsStore prefsStore;
   final ThemeController themeController;
+  final OfflineCache? offlineCache;
+
+  /// Invoked during logout/session-expiry wipe (e.g. clear in-memory plans).
+  Future<void> Function()? onLocalDataWiped;
 
   AuthStatus _status = AuthStatus.initializing;
   User? _user;
@@ -54,6 +60,13 @@ class AuthController extends ChangeNotifier {
     if (generation != _generation) return;
 
     if (session == null) {
+      // No active session: never leave stale cached plans/profile behind.
+      try {
+        await offlineCache?.clear();
+      } catch (_) {
+        // Best-effort.
+      }
+      if (generation != _generation) return;
       _setUnauthenticated();
       return;
     }
@@ -86,6 +99,15 @@ class AuthController extends ChangeNotifier {
           notifyListeners();
         }
         return;
+      }
+      if (error.isNetworkError) {
+        // Cold-start offline: fall back to the sanitized, non-secret profile
+        // mirror and enter read-only offline mode instead of hard failing.
+        final cachedProfile = offlineCache?.readProfile();
+        if (cachedProfile != null) {
+          await _applyUser(cachedProfile.toUser());
+          return;
+        }
       }
       if (error.isNetworkError ||
           error.httpStatus == null ||
@@ -204,6 +226,23 @@ class AuthController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Applies a fresh server user returned by `PATCH /api/settings` or link
+  /// regeneration, syncing theme/color mode and the non-secret profile cache.
+  Future<void> applySettingsUser(User user) async {
+    _user = user;
+    _errorMessage = null;
+    await themeController.applyFromUser(
+      theme: user.theme,
+      colorMode: user.colorMode,
+    );
+    try {
+      await offlineCache?.writeProfile(user);
+    } catch (_) {
+      // Cache failures must not break settings updates.
+    }
+    notifyListeners();
+  }
+
   Future<void> _applyUser(User user) async {
     _user = user;
     _status = AuthStatus.authenticated;
@@ -212,6 +251,11 @@ class AuthController extends ChangeNotifier {
       theme: user.theme,
       colorMode: user.colorMode,
     );
+    try {
+      await offlineCache?.writeProfile(user);
+    } catch (_) {
+      // Cache failures must not block sign-in.
+    }
     notifyListeners();
   }
 
@@ -220,6 +264,11 @@ class AuthController extends ChangeNotifier {
       await secureStore.clear();
     } catch (_) {
       // Best-effort; continue wiping other local data.
+    }
+    try {
+      await onLocalDataWiped?.call();
+    } catch (_) {
+      // Best-effort; continue wiping prefs.
     }
     try {
       await prefsStore.clearAll();

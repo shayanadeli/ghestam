@@ -7,16 +7,22 @@ import 'package:provider/provider.dart';
 import 'core/theme/theme_controller.dart';
 import 'features/auth/auth_controller.dart';
 import 'features/auth/auth_gate.dart';
+import 'features/plans/plans_controller.dart';
+import 'features/settings/settings_controller.dart';
 
 class GhestamApp extends StatelessWidget {
   const GhestamApp({
     super.key,
     required this.themeController,
     required this.authController,
+    required this.plansController,
+    required this.settingsController,
   });
 
   final ThemeController themeController;
   final AuthController authController;
+  final PlansController plansController;
+  final SettingsController settingsController;
 
   @override
   Widget build(BuildContext context) {
@@ -24,6 +30,10 @@ class GhestamApp extends StatelessWidget {
       providers: [
         ChangeNotifierProvider<ThemeController>.value(value: themeController),
         ChangeNotifierProvider<AuthController>.value(value: authController),
+        ChangeNotifierProvider<PlansController>.value(value: plansController),
+        ChangeNotifierProvider<SettingsController>.value(
+          value: settingsController,
+        ),
       ],
       child: Consumer<ThemeController>(
         builder: (context, themeController, _) {

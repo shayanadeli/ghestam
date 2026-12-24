@@ -38,6 +38,41 @@ class User {
   final bool pinEnabled;
   final DateTime createdAt;
 
+  User copyWith({
+    String? name,
+    int? monthlyIncome,
+    bool clearMonthlyIncome = false,
+    List<int>? remindDays,
+    int? remindHour,
+    bool? weeklySummary,
+    String? theme,
+    String? colorMode,
+    String? icsToken,
+    String? loginToken,
+    bool? overdueReminder,
+    bool? pinEnabled,
+  }) {
+    return User(
+      id: id,
+      telegramId: telegramId,
+      chatId: chatId,
+      name: name ?? this.name,
+      monthlyIncome: clearMonthlyIncome
+          ? null
+          : (monthlyIncome ?? this.monthlyIncome),
+      remindDays: remindDays ?? this.remindDays,
+      remindHour: remindHour ?? this.remindHour,
+      weeklySummary: weeklySummary ?? this.weeklySummary,
+      theme: theme ?? this.theme,
+      colorMode: colorMode ?? this.colorMode,
+      icsToken: icsToken ?? this.icsToken,
+      loginToken: loginToken ?? this.loginToken,
+      overdueReminder: overdueReminder ?? this.overdueReminder,
+      pinEnabled: pinEnabled ?? this.pinEnabled,
+      createdAt: createdAt,
+    );
+  }
+
   factory User.fromJson(Map<String, dynamic> json) {
     final rawRemindDays = json['remind_days'];
     final remindDays = rawRemindDays is List

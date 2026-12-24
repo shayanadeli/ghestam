@@ -18,9 +18,9 @@ enum PlanType {
   String get apiValue => name;
 
   String get labelFa => switch (this) {
-        PlanType.installment => 'اقساطی',
+        PlanType.installment => 'قسط',
         PlanType.check => 'چک صیادی',
-        PlanType.single => 'تک‌قسط / بدهی',
+        PlanType.single => 'تک‌مرحله‌ای',
       };
 }
 

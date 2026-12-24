@@ -4,10 +4,12 @@ import 'package:provider/provider.dart';
 import '../../core/theme/theme_controller.dart';
 import '../analytics/analytics_screen.dart';
 import '../dashboard/dashboard_screen.dart';
+import '../plans/plans_controller.dart';
 import '../plans/plans_screen.dart';
 import '../settings/settings_screen.dart';
+import 'offline_banner.dart';
 
-/// Authenticated 4-tab RTL shell (placeholders refined in M2–M5).
+/// Authenticated 4-tab RTL shell.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -26,9 +28,19 @@ class _HomeShellState extends State<HomeShell> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<PlansController>().loadInitial();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final quickBlur =
         context.select<ThemeController, bool>((c) => c.quickBlur);
+    final offline = context.select<PlansController, bool>((c) => c.offline);
 
     return Scaffold(
       appBar: AppBar(
@@ -50,13 +62,23 @@ class _HomeShellState extends State<HomeShell> {
           const SizedBox(width: 4),
         ],
       ),
-      body: IndexedStack(
-        index: _index,
-        children: const [
-          DashboardScreen(),
-          PlansScreen(),
-          AnalyticsScreen(),
-          SettingsScreen(),
+      body: Column(
+        children: [
+          if (offline)
+            OfflineBanner(
+              onRetry: () => context.read<PlansController>().refresh(),
+            ),
+          Expanded(
+            child: IndexedStack(
+              index: _index,
+              children: const [
+                DashboardScreen(),
+                PlansScreen(),
+                AnalyticsScreen(),
+                SettingsScreen(),
+              ],
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(
