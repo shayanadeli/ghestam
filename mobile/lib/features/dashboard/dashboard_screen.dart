@@ -4,7 +4,9 @@ import 'package:provider/provider.dart';
 import '../../core/format/jalali_format.dart';
 import '../../core/format/persian.dart';
 import '../../core/theme/theme_controller.dart';
+import '../../data/models/analytics.dart';
 import '../../data/models/installment.dart';
+import '../analytics/analytics_controller.dart';
 import '../auth/auth_controller.dart';
 import '../plans/plan_detail_screen.dart';
 import '../plans/plan_feedback.dart';
@@ -29,6 +31,7 @@ class DashboardScreen extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final controller = context.watch<PlansController>();
+    final analyticsController = context.watch<AnalyticsController>();
     final quickBlur =
         context.select<ThemeController, bool>((c) => c.quickBlur);
     final userName =
@@ -36,6 +39,9 @@ class DashboardScreen extends StatelessWidget {
     final todayIso = tehranTodayIso();
     final unpaid = controller.unpaidUpcoming;
     final progressPercent = (controller.paidProgress * 100).round();
+    final initialLoading = controller.loading && !controller.hasLoaded;
+    final freedom =
+        initialLoading ? null : analyticsController.analytics?.freedom;
 
     return RefreshIndicator(
       onRefresh: controller.refresh,
@@ -145,6 +151,8 @@ class DashboardScreen extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(height: 14),
+          _DebtFreedomCard(freedom: freedom, quickBlur: quickBlur),
           if (controller.errorMessage != null && !controller.offline) ...[
             const SizedBox(height: 12),
             Card(
@@ -283,6 +291,171 @@ class DashboardScreen extends StatelessWidget {
             ],
           const SizedBox(height: 16),
         ],
+      ),
+    );
+  }
+}
+
+class _DebtFreedomCard extends StatelessWidget {
+  const _DebtFreedomCard({required this.freedom, required this.quickBlur});
+
+  final DebtFreedomSummary? freedom;
+  final bool quickBlur;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final data = freedom;
+    final nextRelief = data?.nextRelief;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.flag_rounded,
+                    size: 18,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'روز آزادی از قسط',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                if (data != null && data.isDebtFree)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'آزاد از قسط',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (data == null)
+              Text(
+                'در حال محاسبه شمارش معکوس…',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurface.withValues(alpha: 0.65),
+                ),
+              )
+            else if (data.isDebtFree)
+              Row(
+                children: [
+                  Icon(
+                    Icons.celebration_rounded,
+                    size: 18,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'تبریک! از قسط‌ها آزاد شدی. هیچ قسط پرداخت‌نشده‌ای برای طرح‌های فعال باقی نمانده است.',
+                      style: theme.textTheme.bodySmall?.copyWith(height: 1.6),
+                    ),
+                  ),
+                ],
+              )
+            else
+              Row(
+                children: [
+                  Expanded(
+                    child: _StatBox(
+                      label: 'روز آزادی',
+                      value: data.debtFreeJalali ?? '—',
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _StatBox(
+                      label: 'باقی‌مانده',
+                      value: '${toPersianDigits(data.daysRemaining)} روز',
+                    ),
+                  ),
+                ],
+              ),
+            if (nextRelief != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'نقطه تنفس بعدی',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurface.withValues(alpha: 0.65),
+                            ),
+                          ),
+                        ),
+                        Text(
+                          nextRelief.label,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '+ ${formatToman(nextRelief.freedAmount, blurred: quickBlur)} در ماه',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (nextRelief.finishedPlanTitles.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        nextRelief.finishedPlanTitles.join('، '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurface.withValues(alpha: 0.65),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

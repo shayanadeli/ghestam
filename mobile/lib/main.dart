@@ -11,9 +11,11 @@ import 'core/storage/offline_cache.dart';
 import 'core/storage/prefs_store.dart';
 import 'core/storage/secure_store.dart';
 import 'core/theme/theme_controller.dart';
+import 'data/repositories/analytics_repository.dart';
 import 'data/repositories/auth_repository.dart';
 import 'data/repositories/plans_repository.dart';
 import 'data/repositories/settings_repository.dart';
+import 'features/analytics/analytics_controller.dart';
 import 'features/auth/auth_controller.dart';
 import 'features/plans/plans_controller.dart';
 import 'features/settings/settings_controller.dart';
@@ -39,6 +41,7 @@ Future<void> main() async {
   );
   final plansRepository = PlansRepository(client: apiClient);
   final settingsRepository = SettingsRepository(client: apiClient);
+  final analyticsRepository = AnalyticsRepository(client: apiClient);
 
   final plansController = PlansController(
     repository: plansRepository,
@@ -53,6 +56,12 @@ Future<void> main() async {
     offlineCache: offlineCache,
   );
 
+  final analyticsController = AnalyticsController(
+    repository: analyticsRepository,
+    plansController: plansController,
+    authController: authController,
+  );
+
   final settingsController = SettingsController(
     repository: settingsRepository,
     authController: authController,
@@ -60,8 +69,11 @@ Future<void> main() async {
     isOffline: () => plansController.offline,
   );
 
-  // Logout / 401 wipes in-memory and cached plans immediately.
-  authController.onLocalDataWiped = plansController.clearAfterLogout;
+  // Logout / 401 wipes in-memory and cached plans/analytics immediately.
+  authController.onLocalDataWiped = () async {
+    analyticsController.reset();
+    await plansController.clearAfterLogout();
+  };
 
   // Global logout ONLY on authenticated 401 UNAUTHORIZED.
   apiClient.onUnauthorized = authController.handleSessionExpired;
@@ -71,6 +83,7 @@ Future<void> main() async {
       themeController: themeController,
       authController: authController,
       plansController: plansController,
+      analyticsController: analyticsController,
       settingsController: settingsController,
     ),
   );

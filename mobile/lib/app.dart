@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'core/theme/theme_controller.dart';
+import 'features/analytics/analytics_controller.dart';
 import 'features/auth/auth_controller.dart';
 import 'features/auth/auth_gate.dart';
 import 'features/plans/plans_controller.dart';
@@ -16,12 +17,14 @@ class GhestamApp extends StatelessWidget {
     required this.themeController,
     required this.authController,
     required this.plansController,
+    required this.analyticsController,
     required this.settingsController,
   });
 
   final ThemeController themeController;
   final AuthController authController;
   final PlansController plansController;
+  final AnalyticsController analyticsController;
   final SettingsController settingsController;
 
   @override
@@ -31,6 +34,9 @@ class GhestamApp extends StatelessWidget {
         ChangeNotifierProvider<ThemeController>.value(value: themeController),
         ChangeNotifierProvider<AuthController>.value(value: authController),
         ChangeNotifierProvider<PlansController>.value(value: plansController),
+        ChangeNotifierProvider<AnalyticsController>.value(
+          value: analyticsController,
+        ),
         ChangeNotifierProvider<SettingsController>.value(
           value: settingsController,
         ),

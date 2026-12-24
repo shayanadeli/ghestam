@@ -43,6 +43,27 @@ class MonthlyLoadBucket {
   final MonthlyLoadStatus status;
   final bool isRedMonth;
 
+  MonthlyLoadBucket copyWith({
+    int? totalAmount,
+    int? paidAmount,
+    int? unpaidAmount,
+    int? installmentCount,
+  }) {
+    return MonthlyLoadBucket(
+      monthKey: monthKey,
+      label: label,
+      jalaliYear: jalaliYear,
+      jalaliMonth: jalaliMonth,
+      totalAmount: totalAmount ?? this.totalAmount,
+      paidAmount: paidAmount ?? this.paidAmount,
+      unpaidAmount: unpaidAmount ?? this.unpaidAmount,
+      installmentCount: installmentCount ?? this.installmentCount,
+      incomeRatio: incomeRatio,
+      status: status,
+      isRedMonth: isRedMonth,
+    );
+  }
+
   factory MonthlyLoadBucket.fromJson(Map<String, dynamic> json) {
     return MonthlyLoadBucket(
       monthKey: asString(json['month_key']),
