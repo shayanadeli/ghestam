@@ -1,0 +1,90 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/theme/theme_controller.dart';
+import '../analytics/analytics_screen.dart';
+import '../dashboard/dashboard_screen.dart';
+import '../plans/plans_screen.dart';
+import '../settings/settings_screen.dart';
+
+/// Authenticated 4-tab RTL shell (placeholders refined in M2–M5).
+class HomeShell extends StatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  State<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends State<HomeShell> {
+  int _index = 0;
+
+  static const List<String> _titles = [
+    'داشبورد',
+    'طرح‌ها',
+    'تحلیل',
+    'تنظیمات',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final quickBlur =
+        context.select<ThemeController, bool>((c) => c.quickBlur);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          _titles[_index],
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        actions: [
+          IconButton(
+            tooltip: quickBlur ? 'نمایش مبالغ' : 'مخفی‌سازی مبالغ',
+            icon: Icon(
+              quickBlur
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+            ),
+            onPressed: () =>
+                context.read<ThemeController>().toggleQuickBlur(),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: IndexedStack(
+        index: _index,
+        children: const [
+          DashboardScreen(),
+          PlansScreen(),
+          AnalyticsScreen(),
+          SettingsScreen(),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (index) => setState(() => _index = index),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.dashboard_outlined),
+            selectedIcon: Icon(Icons.dashboard_rounded),
+            label: 'داشبورد',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.account_balance_wallet_outlined),
+            selectedIcon: Icon(Icons.account_balance_wallet_rounded),
+            label: 'طرح‌ها',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.insights_outlined),
+            selectedIcon: Icon(Icons.insights_rounded),
+            label: 'تحلیل',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings_rounded),
+            label: 'تنظیمات',
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -23,3 +23,30 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Flutter / Dart (mobile/)
+mobile/.dart_tool/
+mobile/.packages
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.pub/
+mobile/.pub-cache/
+mobile/**/*.iml
+
+# Android / Gradle local & signing secrets
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/key.properties
+mobile/android/**/*.jks
+mobile/android/**/*.keystore
+*.jks
+*.keystore
+key.properties
+
+# iOS generated (when applicable)
+mobile/ios/Pods/
+mobile/ios/.symlinks/
+mobile/ios/Flutter/ephemeral/
+mobile/ios/Flutter/Generated.xcconfig
+mobile/ios/Flutter/flutter_export_environment.sh
