@@ -12,6 +12,7 @@ class PrefsStore {
   static const String _themeKey = 'ui_theme';
   static const String _colorModeKey = 'ui_color_mode';
   static const String _quickBlurKey = 'ui_quick_blur';
+  static const String _biometricEnabledKey = 'biometric_enabled';
   static const String _cachePrefix = 'cache_';
 
   String? get themeId => _prefs.getString(_themeKey);
@@ -25,6 +26,12 @@ class PrefsStore {
   bool get quickBlur => _prefs.getBool(_quickBlurKey) ?? false;
 
   Future<void> setQuickBlur(bool value) => _prefs.setBool(_quickBlurKey, value);
+
+  /// Per-device, non-secret opt-in for local biometric/device-credential lock.
+  bool get biometricEnabled => _prefs.getBool(_biometricEnabledKey) ?? false;
+
+  Future<void> setBiometricEnabled(bool value) =>
+      _prefs.setBool(_biometricEnabledKey, value);
 
   /// Reads a non-secret cached JSON string (e.g. last `GET /api/plans`).
   String? readCache(String key) => _prefs.getString('$_cachePrefix$key');
@@ -46,7 +53,12 @@ class PrefsStore {
 
   /// Full local wipe used on logout / revoke / session expiry.
   Future<void> clearAll() async {
-    for (final key in const [_themeKey, _colorModeKey, _quickBlurKey]) {
+    for (final key in const [
+      _themeKey,
+      _colorModeKey,
+      _quickBlurKey,
+      _biometricEnabledKey,
+    ]) {
       await _prefs.remove(key);
     }
     await clearAllCache();

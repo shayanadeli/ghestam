@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import '../../core/config.dart';
 import '../../core/format/input_parsers.dart';
 import '../../core/format/persian.dart';
+import '../../core/lock/app_lock_controller.dart';
+import '../../core/lock/pin_code.dart';
 import '../../core/theme/palettes.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../data/models/user.dart';
@@ -196,6 +198,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _openPinSheet({required bool hasPin}) async {
+    final changed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => _PinSheet(hasPin: hasPin),
+    );
+    if (changed == true && mounted) {
+      _showMessage(hasPin ? 'رمز برنامه تغییر کرد.' : 'رمز برنامه تنظیم شد.');
+    }
+  }
+
+  Future<void> _openRemovePinSheet() async {
+    final removed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => const _RemovePinSheet(),
+    );
+    if (removed == true && mounted) {
+      _showMessage('رمز برنامه حذف شد.');
+    }
+  }
+
+  Future<void> _toggleBiometric(bool value) async {
+    final controller = context.read<AppLockController>();
+    final error = await controller.setBiometricEnabled(value);
+    if (!mounted) return;
+    if (error != null) {
+      _showMessage(error);
+    } else {
+      _showMessage(
+        value
+            ? 'قفل با اثر انگشت / قفل دستگاه فعال شد.'
+            : 'قفل با اثر انگشت / قفل دستگاه غیرفعال شد.',
+      );
+    }
+  }
+
   Future<void> _confirmLogout() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -228,8 +277,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final themeController = context.watch<ThemeController>();
     final auth = context.watch<AuthController>();
     final settings = context.watch<SettingsController>();
+    final appLock = context.watch<AppLockController>();
     final user = auth.user;
     final busy = settings.busy;
+    final pinEnabled = user?.pinEnabled ?? false;
+    final lockBusy = busy || appLock.pinMutationBusy;
     final origin = Uri.tryParse(ApiConfig.baseUrl)?.origin ?? ApiConfig.baseUrl;
     final icsToken = user?.icsToken ?? '';
     final loginToken = user?.loginToken ?? '';
@@ -486,6 +538,92 @@ class _SettingsScreenState extends State<SettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
+                  'امنیت و قفل برنامه',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'با فعال‌سازی رمز یا قفل دستگاه، هنگام باز کردن برنامه و بازگشت از پس‌زمینه قفل نمایش داده می‌شود.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurface.withValues(alpha: 0.65),
+                    height: 1.6,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Icon(
+                      pinEnabled
+                          ? Icons.lock_rounded
+                          : Icons.lock_open_rounded,
+                      size: 20,
+                      color: pinEnabled ? scheme.primary : scheme.outline,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        pinEnabled
+                            ? 'رمز برنامه فعال است'
+                            : 'رمز برنامه تنظیم نشده است',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: lockBusy
+                          ? null
+                          : () => _openPinSheet(hasPin: pinEnabled),
+                      icon: const Icon(Icons.password_rounded, size: 18),
+                      label: Text(pinEnabled ? 'تغییر رمز' : 'تنظیم رمز'),
+                    ),
+                    if (pinEnabled)
+                      OutlinedButton.icon(
+                        onPressed: lockBusy ? null : _openRemovePinSheet,
+                        icon: Icon(
+                          Icons.lock_open_rounded,
+                          size: 18,
+                          color: scheme.error,
+                        ),
+                        label: Text(
+                          'حذف رمز',
+                          style: TextStyle(color: scheme.error),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Divider(),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('قفل با اثر انگشت / قفل دستگاه'),
+                  subtitle: const Text(
+                    'باز کردن قفل با اثر انگشت، چهره یا رمز/الگوی دستگاه',
+                  ),
+                  value: appLock.biometricEnabled,
+                  onChanged: lockBusy ? null : _toggleBiometric,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
                   'لینک‌های اتصال',
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
@@ -689,6 +827,329 @@ class _LinkSection extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+class _PinSheet extends StatefulWidget {
+  const _PinSheet({required this.hasPin});
+
+  final bool hasPin;
+
+  @override
+  State<_PinSheet> createState() => _PinSheetState();
+}
+
+class _PinSheetState extends State<_PinSheet> {
+  final TextEditingController _currentController = TextEditingController();
+  final TextEditingController _newController = TextEditingController();
+  final TextEditingController _confirmController = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _currentController.dispose();
+    _newController.dispose();
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final current = normalizePinInput(_currentController.text);
+    final next = normalizePinInput(_newController.text);
+    final confirm = normalizePinInput(_confirmController.text);
+
+    if (widget.hasPin) {
+      if (current.isEmpty) {
+        setState(() => _error = 'رمز فعلی را وارد کنید.');
+        return;
+      }
+      if (!isValidPinFormat(current)) {
+        setState(() => _error = pinFormatErrorMessage);
+        return;
+      }
+    }
+    if (!isValidPinFormat(next)) {
+      setState(() => _error = pinFormatErrorMessage);
+      return;
+    }
+    if (next != confirm) {
+      setState(() => _error = 'تکرار رمز جدید با رمز جدید مطابقت ندارد.');
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final error = await context.read<AppLockController>().setOrChangePin(
+      newPin: next,
+      currentPin: widget.hasPin ? current : null,
+    );
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        _saving = false;
+        _error = error;
+      });
+      return;
+    }
+    Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.hasPin ? 'تغییر رمز برنامه' : 'تنظیم رمز برنامه',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'رمز باید ۴ تا ۸ رقم باشد. ارقام فارسی و انگلیسی هر دو پذیرفته می‌شوند.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurface.withValues(alpha: 0.65),
+                height: 1.6,
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (widget.hasPin) ...[
+              _PinTextField(
+                controller: _currentController,
+                label: 'رمز فعلی',
+                enabled: !_saving,
+              ),
+              const SizedBox(height: 12),
+            ],
+            _PinTextField(
+              controller: _newController,
+              label: 'رمز جدید',
+              enabled: !_saving,
+            ),
+            const SizedBox(height: 12),
+            _PinTextField(
+              controller: _confirmController,
+              label: 'تکرار رمز جدید',
+              enabled: !_saving,
+              onSubmitted: _saving ? null : _submit,
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              _PinErrorBox(message: _error!),
+            ],
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+                    child: const Text('انصراف'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _saving ? null : _submit,
+                    child: _saving
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2.2),
+                          )
+                        : Text(widget.hasPin ? 'تغییر رمز' : 'تنظیم رمز'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RemovePinSheet extends StatefulWidget {
+  const _RemovePinSheet();
+
+  @override
+  State<_RemovePinSheet> createState() => _RemovePinSheetState();
+}
+
+class _RemovePinSheetState extends State<_RemovePinSheet> {
+  final TextEditingController _currentController = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _currentController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final current = normalizePinInput(_currentController.text);
+    if (current.isEmpty) {
+      setState(() => _error = 'رمز فعلی را وارد کنید.');
+      return;
+    }
+    if (!isValidPinFormat(current)) {
+      setState(() => _error = pinFormatErrorMessage);
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final error = await context.read<AppLockController>().removePin(
+      currentPin: current,
+    );
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        _saving = false;
+        _error = error;
+      });
+      return;
+    }
+    Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'حذف رمز برنامه',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'برای غیرفعال کردن رمز، رمز فعلی خود را وارد کنید. اگر قفل دستگاه فعال است، همچنان برای باز کردن برنامه از آن استفاده می‌شود.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurface.withValues(alpha: 0.65),
+                height: 1.6,
+              ),
+            ),
+            const SizedBox(height: 16),
+            _PinTextField(
+              controller: _currentController,
+              label: 'رمز فعلی',
+              enabled: !_saving,
+              onSubmitted: _saving ? null : _submit,
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              _PinErrorBox(message: _error!),
+            ],
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+                    child: const Text('انصراف'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: scheme.error,
+                      foregroundColor: scheme.onError,
+                    ),
+                    onPressed: _saving ? null : _submit,
+                    child: _saving
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2.2),
+                          )
+                        : const Text('حذف رمز'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PinTextField extends StatelessWidget {
+  const _PinTextField({
+    required this.controller,
+    required this.label,
+    required this.enabled,
+    this.onSubmitted,
+  });
+
+  final TextEditingController controller;
+  final String label;
+  final bool enabled;
+  final VoidCallback? onSubmitted;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: controller,
+      enabled: enabled,
+      obscureText: true,
+      enableSuggestions: false,
+      autocorrect: false,
+      keyboardType: TextInputType.number,
+      textInputAction:
+          onSubmitted == null ? TextInputAction.next : TextInputAction.done,
+      inputFormatters: [LengthLimitingTextInputFormatter(8)],
+      onSubmitted: onSubmitted == null ? null : (_) => onSubmitted!(),
+      decoration: InputDecoration(labelText: label),
+    );
+  }
+}
+
+class _PinErrorBox extends StatelessWidget {
+  const _PinErrorBox({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.errorContainer.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        message,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: scheme.onErrorContainer,
+              height: 1.6,
+            ),
+      ),
     );
   }
 }

@@ -117,6 +117,10 @@ class PlanDetailScreen extends StatelessWidget {
     final controller = context.read<PlansController>();
     final result = await controller.togglePaid(installmentId, paid);
     if (!context.mounted) return;
+    if (result.ok) {
+      await HapticFeedback.lightImpact();
+    }
+    if (!context.mounted) return;
     showPlansResultSnackBar(
       context,
       result,

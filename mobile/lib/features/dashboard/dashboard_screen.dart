@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -20,6 +21,10 @@ class DashboardScreen extends StatelessWidget {
   Future<void> _markPaid(BuildContext context, int installmentId) async {
     final controller = context.read<PlansController>();
     final result = await controller.togglePaid(installmentId, true);
+    if (!context.mounted) return;
+    if (result.ok) {
+      await HapticFeedback.lightImpact();
+    }
     if (!context.mounted) return;
     showPlansResultSnackBar(
       context,

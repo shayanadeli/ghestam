@@ -28,6 +28,10 @@ class AuthController extends ChangeNotifier {
   /// Invoked during logout/session-expiry wipe (e.g. clear in-memory plans).
   Future<void> Function()? onLocalDataWiped;
 
+  /// Invoked immediately when logout/session expiry begins (e.g. cancel local
+  /// notifications before the server revoke request can time out).
+  Future<void> Function()? onSessionEnding;
+
   AuthStatus _status = AuthStatus.initializing;
   User? _user;
   String? _errorMessage;
@@ -188,6 +192,7 @@ class AuthController extends ChangeNotifier {
     _handlingUnauthorized = true;
     _generation++;
     try {
+      await _notifySessionEnding();
       await _wipeLocalData();
       _user = null;
       _status = AuthStatus.unauthenticated;
@@ -205,6 +210,7 @@ class AuthController extends ChangeNotifier {
     _generation++;
     notifyListeners();
     try {
+      await _notifySessionEnding();
       await repository.revoke();
       await _wipeLocalData();
     } finally {
@@ -257,6 +263,14 @@ class AuthController extends ChangeNotifier {
       // Cache failures must not block sign-in.
     }
     notifyListeners();
+  }
+
+  Future<void> _notifySessionEnding() async {
+    try {
+      await onSessionEnding?.call();
+    } catch (_) {
+      // Best-effort; never block logout/session expiry.
+    }
   }
 
   Future<void> _wipeLocalData() async {

@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/lock/app_lock_controller.dart';
 import '../shell/home_shell.dart';
 import 'auth_controller.dart';
+import 'lock_screen.dart';
 import 'login_screen.dart';
 
 /// Routes between splash, login, connection error and the authenticated shell.
@@ -12,10 +14,12 @@ class AuthGate extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = context.select<AuthController, AuthStatus>((c) => c.status);
+    final locked = context.select<AppLockController, bool>((c) => c.locked);
     return switch (status) {
       AuthStatus.initializing => const _SplashView(),
       AuthStatus.unauthenticated => const LoginScreen(),
-      AuthStatus.authenticated => const HomeShell(),
+      AuthStatus.authenticated =>
+        locked ? const LockScreen() : const HomeShell(),
       AuthStatus.connectionError => const _ConnectionErrorView(),
     };
   }

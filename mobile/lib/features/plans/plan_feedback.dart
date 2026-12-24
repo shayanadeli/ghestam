@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'plans_controller.dart';
@@ -20,6 +21,7 @@ void showPlansResultSnackBar(
     return;
   }
   if (result.planCompleted) {
+    HapticFeedback.mediumImpact();
     final title = result.completedPlanTitle?.trim() ?? '';
     final text = title.isEmpty
         ? '🎉 تبریک! همه اقساط این طرح پرداخت شد و طرح تکمیل شد.'

@@ -7,6 +7,7 @@ import '../dashboard/dashboard_screen.dart';
 import '../plans/plans_controller.dart';
 import '../plans/plans_screen.dart';
 import '../settings/settings_screen.dart';
+import 'home_tab_controller.dart';
 import 'offline_banner.dart';
 
 /// Authenticated 4-tab RTL shell.
@@ -18,8 +19,6 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  int _index = 0;
-
   static const List<String> _titles = [
     'داشبورد',
     'طرح‌ها',
@@ -41,11 +40,12 @@ class _HomeShellState extends State<HomeShell> {
     final quickBlur =
         context.select<ThemeController, bool>((c) => c.quickBlur);
     final offline = context.select<PlansController, bool>((c) => c.offline);
+    final index = context.select<HomeTabController, int>((c) => c.index);
 
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          _titles[_index],
+          _titles[index],
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
         actions: [
@@ -70,7 +70,7 @@ class _HomeShellState extends State<HomeShell> {
             ),
           Expanded(
             child: IndexedStack(
-              index: _index,
+              index: index,
               children: const [
                 DashboardScreen(),
                 PlansScreen(),
@@ -82,8 +82,9 @@ class _HomeShellState extends State<HomeShell> {
         ],
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (index) => setState(() => _index = index),
+        selectedIndex: index,
+        onDestinationSelected: (selected) =>
+            context.read<HomeTabController>().select(selected),
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.dashboard_outlined),
