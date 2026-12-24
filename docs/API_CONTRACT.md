@@ -1,6 +1,6 @@
 # Ghestam API Contract — v2 (Phase 1)
 
-> **Status:** Approved by `ghestam-owner` for Phase 1 implementation (2026-12-21).
+> **Status:** Phase 1 approved 2026-12-21; Phase 2–4 endpoints, auth, receipts, analytics, shares and mobile readiness verified and frozen locally 2026-12-24 for Android Phase 5.
 > **Owner:** `ghestam-owner` (Lead Architect & Product Owner). Only the owner approves changes.
 > **Consumers:** Worker backend (`src/worker`), Web / Telegram Mini App / PWA (`src/web`), Android mobile app (Phase 5).
 > **Scope note:** This contract is the source of truth for the REST API. Persian UI copy and message wording are
@@ -78,8 +78,12 @@ Four mechanisms are evaluated by `authMiddleware` in this exact order:
 On failure: `401 { "error": "لطفاً از طریق ربات تلگرام یا لینک ورود وارد شوید.", "code": "UNAUTHORIZED" }`.
 
 > **Security note:** The privacy PIN is a **UI lock** (quick-blur / lock screen) and never replaces API
-> authentication. Every API call still requires one of the auth mechanisms above. Clients store the Bearer token
-> in OS secure storage (Android Keystore / EncryptedSharedPreferences; never `localStorage` on Android).
+> authentication. Every API call still requires one of the auth mechanisms above. Clients MUST treat `token`,
+> `login_token`, `ics_token`, and PINs as secrets: store session tokens only in OS secure storage (Android Keystore /
+> EncryptedSharedPreferences / `flutter_secure_storage`; never `localStorage` or plain `SharedPreferences`), exclude them
+> from logs, analytics, crash reports, OS auto-backup, and mask `login_token`/`ics_token` when displayed; copy only on
+> explicit user action. Native clients MUST NOT send `X-Telegram-Init-Data` (a stale/invalid header hard-fails with `401
+> INVALID_TELEGRAM_AUTH` and does not fall through to Bearer).
 
 ### 2.1 `POST /api/auth/token` (new — public)
 
@@ -599,7 +603,14 @@ and returns `months`, `red_months_count`, `new_red_months_count` (months that be
   Settings allows set/change/remove PIN via the three PIN endpoints.
 - Plans UI supports `installment`, `check` (`sayadi_id`, `recipient_name`), `single`, and copyable `payment_info`.
 - Settings: theme, color mode, monthly income, remind days/hour, weekly summary, ICS link (copy/regenerate), permanent
-  login link (copy/regenerate), JSON backup export/import.
+  login link (copy/regenerate), JSON backup export/import, privacy PIN, and logout (session revoke).
+- **Safe offline-first Service Worker (Phase 4):** `/sw.js` may cache only the static app shell and public/built assets
+  (`/`, `/index.html`, `/manifest.webmanifest`, `/icons/*`, `/assets/*`). It MUST never cache `/api/*`, `/auth/*`, `/u/*`,
+  `/ics/*`, `/telegram/*`, `/share/*`, non-GET requests, cross-origin requests, requests with `Authorization`, or
+  responses with `Cache-Control: no-store`/`private`/`no-cache`, `Set-Cookie`, or `Authorization`. Navigation requests use
+  network-first with cached `/index.html` fallback offline; hashed assets use cache-first with cacheable `200 OK` basic
+  responses only. On logout, session revoke/401, or PIN lock, the client posts `{ type: 'CLEAR_RUNTIME_CACHES' }` to the
+  active worker to purge non-shell runtime caches; an offline status banner is shown from `online`/`offline` events.
 
 ## 8. Open items / change process
 
@@ -616,3 +627,4 @@ and returns `months`, `red_months_count`, `new_red_months_count` (months that be
 | 2026-12-22 | v2 Phase 1 (QA fixes) | Documented strict validation (dates/numbers/JSON-object bodies), atomic backup import requiring `version` 1/2 with full pre-validation, `/api/*` JSON 404 fallback + `no-store` on `/api/auth/token`, legacy `remind_days` filtering | ghestam-owner |
 | 2026-12-23 | v2 Phase 2 (Step 2) | Added `GET /api/analytics` (auth, `no-store`, 12-month Jalali monthly load, income thresholds, debt-freedom summary + relief milestones) and shared simulation rules | ghestam-owner |
 | 2026-12-23 | v2 Phase 4 (Steps 6) | Added `GET /api/plans/:id`, shared-plan endpoints (`POST/GET/DELETE /api/plans/:id/shares`, `POST /api/shares/:token/accept`), owner/editor/viewer RBAC matrix, additive `access_role`/`share_ratio`/`owner_name` fields, owner-scoped analytics/backup note, and Telegram photo receipt flow (`receipt_file_id` via `file_id`, no binary storage) | ghestam-owner |
+| 2026-12-24 | v2 Phase 4 freeze | Verified Phase 2–4 endpoints, receipt fields, Bearer auth, ISO UTC timestamps and `{ error, code }` envelope for Android readiness; added client secret-handling rule (M-R5) and safe static-only Service Worker cache/purge policy; frozen locally pending approval for remote deploy/migration | ghestam-owner |

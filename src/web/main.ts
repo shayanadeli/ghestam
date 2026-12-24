@@ -23,6 +23,7 @@ import { icon } from './icons';
 import { applyTheme, isBlurred, setBlurred } from './prefs';
 import { bindJalaliFields, readJalaliField } from './jalali-field';
 import { haptic, initTelegram } from './telegram';
+import { clearRuntimeCaches, initOfflineBanner, registerServiceWorker } from './pwa';
 import {
   defaultSimulatorForm,
   onRender,
@@ -174,6 +175,7 @@ async function bootstrap(): Promise<void> {
     const me = await api.me();
     applyTheme(me.user.theme, me.user.color_mode);
     setState({ user: me.user, locked: me.user.pin_enabled });
+    if (me.user.pin_enabled) clearRuntimeCaches();
     const data = await api.plans();
     setState({ screen: 'app', plans: data.plans, installments: data.installments });
     if (!state.locked) {
@@ -423,6 +425,7 @@ function lockIfNeeded(): void {
   }
   if (Date.now() < suppressLockUntil) return;
   if (state.screen !== 'app' || !state.user?.pin_enabled || state.locked) return;
+  clearRuntimeCaches();
   setState(lockedStatePatch());
 }
 
@@ -593,6 +596,33 @@ function lockedStatePatch() {
   };
 }
 
+function signedOutPatch() {
+  analyticsRequestSeq++;
+  return {
+    screen: 'login' as const,
+    user: null,
+    plans: [],
+    installments: [],
+    analytics: null,
+    analyticsLoading: false,
+    analyticsError: '',
+    analyticsSelectedMonth: null,
+    simulator: defaultSimulatorForm(),
+    sheet: null,
+    shares: [],
+    sharesLoading: false,
+    sharesError: '',
+    shareCreated: null,
+    inviteBusy: false,
+    locked: false,
+    busy: false,
+    expandedPlanId: null,
+    editingInstallmentId: null,
+    editingReceiptId: null,
+    toast: null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Theme / mode
 // ---------------------------------------------------------------------------
@@ -741,7 +771,27 @@ async function handleClick(event: MouseEvent): Promise<void> {
 
     case 'lock': {
       haptic('tap');
+      clearRuntimeCaches();
       setState(lockedStatePatch());
+      return;
+    }
+
+    case 'logout': {
+      const confirmed = window.confirm(
+        'از حساب خارج شوید؟ برای ورود دوباره باید از ربات تلگرام یا لینک ورود استفاده کنید.',
+      );
+      if (!confirmed) return;
+      await runAction(async () => {
+        try {
+          await api.revoke();
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) return;
+          throw err;
+        }
+        clearRuntimeCaches();
+        setState(signedOutPatch());
+        haptic('success');
+      });
       return;
     }
 
@@ -1620,32 +1670,13 @@ function handleSubmit(event: SubmitEvent): void {
 
 function init(): void {
   initTelegram();
+  initOfflineBanner();
+  registerServiceWorker();
   bindJalaliFields();
   onRender(renderApp);
   onUnauthorized(() => {
-    analyticsRequestSeq++;
-    setState({
-      screen: 'login',
-      user: null,
-      plans: [],
-      installments: [],
-      analytics: null,
-      analyticsLoading: false,
-      analyticsError: '',
-      analyticsSelectedMonth: null,
-      simulator: defaultSimulatorForm(),
-      sheet: null,
-      shares: [],
-      sharesLoading: false,
-      sharesError: '',
-      shareCreated: null,
-      inviteBusy: false,
-      locked: false,
-      busy: false,
-      expandedPlanId: null,
-      editingInstallmentId: null,
-      editingReceiptId: null,
-    });
+    clearRuntimeCaches();
+    setState(signedOutPatch());
   });
 
   document.addEventListener('click', (event) => {

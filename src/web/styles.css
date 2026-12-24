@@ -2743,3 +2743,31 @@ button.switch {
   flex-wrap: wrap;
   flex: none;
 }
+
+/* ------------------------------------------------------------------ *
+ * Offline status banner
+ * ------------------------------------------------------------------ */
+
+.offline-banner {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top));
+  inset-inline: 16px;
+  z-index: 95;
+  max-width: 520px;
+  margin-inline: auto;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+  background: var(--warning-soft);
+  color: var(--warning);
+  box-shadow: var(--shadow-md);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  text-align: center;
+  pointer-events: none;
+}
+
+.offline-banner[hidden] {
+  display: none;
+}

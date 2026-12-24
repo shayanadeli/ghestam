@@ -177,3 +177,34 @@ None.
   4. M-R4: Fix §5.8 wording to "HTTP 403 with `code: "PIN_REQUIRED"`".
   5. M-R5: Add the sensitive-field handling rule (`token`, `login_token`, `ics_token`, PIN) for clients.
 - **Unverified:** backend implementation of these routes was incomplete during review; nothing was executed, built, or tested (Phase 1 desktop review only). Only `docs/reviews/mobile-api-review.md` was written.
+
+## 9. Phase 4 Android-readiness addendum (2026-12-24)
+
+Status: **READY for Phase 5 implementation against `docs/API_CONTRACT.md`** (0 blockers). This addendum records what is now available for the native Android client after Phases 2–4 and the local Phase 4 freeze.
+
+### 9.1 Phase 2–4 endpoints verified in the contract
+
+| Area | Contract location | Android notes |
+|---|---|---|
+| `GET /api/analytics` | §5.10 | Authenticated (Bearer accepted), `Cache-Control: no-store`, owner-scoped non-archived plans only. Response fields (`generated_at` ISO UTC, `today_iso`, `monthly_income`, `red_month_threshold`, `months[]`, `freedom` incl. `relief_milestones`/`next_relief`) are fully described; `income_ratio` may be `null`; parse with defensive nullable models. |
+| `GET /api/plans/:id` | §5.2.1 | Returns `{ plan, plans, installments }` for owner/editor/viewer; unknown/revoked/unrelated → `404 NOT_FOUND`. |
+| `POST /api/plans/:id/shares` (owner) | §5.6.1 | Body `{ member_label?, share_ratio?, role? }`; `201` contains top-level share fields and nested `share` with `share_token`/`share_url` plus ISO UTC `created_at`. |
+| `GET /api/plans/:id/shares` | §5.6.1 | Owners receive `share_token`/`share_url`; editors receive stripped rows; viewers → `403 FORBIDDEN`; ordered `created_at ASC, id ASC`. |
+| `DELETE /api/plans/:id/shares/:shareId` (owner) | §5.6.1 | `200 { ok: true }`; missing/wrong-plan share → `404 NOT_FOUND`; immediate access revocation. |
+| `POST /api/shares/:token/accept` | §5.6.1 | Any authenticated caller; unknown token → `404`; owner self-accept or already-claimed/other-access conflict → `409 CONFLICT`; same-caller replay → idempotent `200` with `already_member: true`. |
+| Receipt fields | §3.3, §5.6, §5.6.2 | `receipt_note` (≤500, trimmed) and `receipt_file_id` (Telegram `file_id` ≤256 or `null`) are documented; Android edits `receipt_note` only and uses `has_receipt`/`receipt_file_id !== null` for display. Binary upload/R2 is still deferred (D-3). |
+
+### 9.2 Cross-cutting mobile requirements confirmed
+
+- **Auth:** Bearer tokens remain first-class for all `/api/*` routes (except `GET /api/health` and `POST /api/auth/token`); 401 handling, rotation and revocation in §2/§2.1/§2.2 match the Android flow above. Native clients never send `X-Telegram-Init-Data`.
+- **Timestamps/dates/money:** ISO-8601 UTC strings for timestamps (`created_at`, `paid_at`, `generated_at`, `expires_at`, etc.), date-only `YYYY-MM-DD` for due dates, integer Toman for all amounts (contract §1 and §4.1).
+- **Error envelope:** every matched or unmatched `/api/*` failure returns `{ error, code }` (M-R1 fallback implemented; §1.1); 403 `PIN_REQUIRED`/`PIN_INVALID` wording verified (M-R4).
+- **Sensitive fields:** client secret-handling rule added to §2 (M-R5): treat `token`, `login_token`, `ics_token`, PINs as secrets and keep them out of logs/crash reports/auto-backup.
+- **PWA scope note:** the Phase 4 Service Worker is web-only and caches static app-shell assets only; it does not alter any API response, endpoint, or mobile contract behavior.
+
+### 9.3 Remaining items for Phase 5 planning (non-blocking)
+
+- **Framework decision** (Kotlin/Compose vs. Flutter) remains a Phase 5 kickoff item; no Phase 2–4 endpoint favors either.
+- **M-R2** native onboarding wording is still a Phase 5/owner approval item (bot deep link with one-time `auth_token` recommended, `login_token` paste fallback).
+- **M-R3** (`snoozed_until` writable via API) remains deferred/bot-only; Android should hide snooze controls unless the owner later approves the additive field.
+- **D-1..D-7** remain deferred as listed in §6.3 (offline sync metadata, receipt upload, PIN lockout/rate limiting, CORS, FCM/push, capability versioning).

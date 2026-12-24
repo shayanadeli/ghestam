@@ -327,6 +327,24 @@ function backupCard(): string {
     </section>`;
 }
 
+function sessionCard(): string {
+  return `
+    <section class="card stack" aria-label="نشست">
+      <div class="section-head" style="margin-bottom:0">
+        <div>
+          <div class="section-title">نشست فعلی</div>
+          <div class="section-sub">خروج امن از حساب در این دستگاه</div>
+        </div>
+      </div>
+      <p class="hint">با خروج، نشست فعلی در سرور لغو می‌شود و برای ورود دوباره باید از ربات تلگرام یا لینک ورود استفاده کنید.</p>
+      <div class="row">
+        <button type="button" class="btn btn-danger btn-sm" data-action="logout">
+          ${icon('logout')} خروج از حساب
+        </button>
+      </div>
+    </section>`;
+}
+
 export function settingsView(): string {
   const user = state.user;
   if (!user) return '';
@@ -338,5 +356,6 @@ export function settingsView(): string {
       ${pinCard(user)}
       ${linksCard(user)}
       ${backupCard()}
+      ${sessionCard()}
     </div>`;
 }
