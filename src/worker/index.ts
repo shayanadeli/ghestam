@@ -60,6 +60,7 @@ import {
 } from './shares';
 import { apiError } from './errors';
 import { handleIcsFeed } from './ics';
+import { LEGAL_PAGE_HEADERS, renderPrivacyPage, renderTermsPage } from './legal-pages';
 import { hashPin, normalizePin, verifyPin } from './pin';
 import { runHourlyReminders } from './reminders';
 import { handleTelegramWebhook } from './telegram';
@@ -205,6 +206,14 @@ function createApp() {
       devAuthBypass: c.env.DEV_AUTH_BYPASS === 'true',
     });
   });
+
+  // Public legal pages (no auth) for app-store compliance; served before SPA fallback.
+  const legalPageResponse = (html: string) =>
+    new Response(html, { status: 200, headers: LEGAL_PAGE_HEADERS });
+  app.get('/privacy', () => legalPageResponse(renderPrivacyPage()));
+  app.get('/privacy/', () => legalPageResponse(renderPrivacyPage()));
+  app.get('/terms', () => legalPageResponse(renderTermsPage()));
+  app.get('/terms/', () => legalPageResponse(renderTermsPage()));
 
   app.post('/telegram/webhook', (c) => handleTelegramWebhook(c));
 
