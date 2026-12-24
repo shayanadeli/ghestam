@@ -11,6 +11,9 @@ import '../../data/models/installment.dart';
 import '../../data/models/plan.dart';
 import 'plan_feedback.dart';
 import 'plan_form_sheet.dart';
+import 'plan_permissions.dart';
+import 'plan_shared_widgets.dart';
+import 'plan_shares_sheet.dart';
 import 'plans_controller.dart';
 
 class PlanDetailScreen extends StatelessWidget {
@@ -146,6 +149,51 @@ class PlanDetailScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _openReceiptNoteEditor(
+    BuildContext context,
+    Installment installment,
+  ) async {
+    final controller = context.read<PlansController>();
+    if (controller.offline) {
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        const SnackBar(content: Text(PlansController.offlineMutationMessage)),
+      );
+      return;
+    }
+    final result = await showModalBottomSheet<PlansActionResult>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => _ReceiptNoteSheet(installment: installment),
+    );
+    if (result != null && context.mounted) {
+      showPlansResultSnackBar(
+        context,
+        result,
+        successMessage: 'یادداشت رسید ذخیره شد',
+      );
+    }
+  }
+
+  Future<void> _openSharesSheet(BuildContext context, Plan plan) async {
+    final controller = context.read<PlansController>();
+    if (controller.offline) {
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        const SnackBar(content: Text(PlansController.offlineMutationMessage)),
+      );
+      return;
+    }
+    await showPlanSharesSheet(context, plan);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -238,14 +286,33 @@ class PlanDetailScreen extends StatelessWidget {
                             label: 'بایگانی‌شده',
                             color: scheme.outline,
                           ),
-                        if (plan.isShared)
-                          _SmallBadge(
-                            label:
-                                'اشتراکی — ${plan.accessRole.labelFa}${plan.ownerName != null ? ' (${plan.ownerName})' : ''}',
-                            color: scheme.tertiary,
-                          ),
                       ],
                     ),
+                    if (plan.isShared) ...[
+                      const SizedBox(height: 12),
+                      SharedPlanBanner(
+                        plan: plan,
+                        remainingAmount: remaining,
+                        quickBlur: quickBlur,
+                      ),
+                    ],
+                    if (PlanPermissions.canManageShares(plan.accessRole)) ...[
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () => _openSharesSheet(context, plan),
+                        icon: const Icon(Icons.share_outlined, size: 18),
+                        label: const Text('اشتراک‌گذاری'),
+                      ),
+                    ] else if (PlanPermissions.canViewShares(
+                      plan.accessRole,
+                    )) ...[
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () => _openSharesSheet(context, plan),
+                        icon: const Icon(Icons.people_outline_rounded, size: 18),
+                        label: const Text('اعضای طرح'),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     _InfoRow(
                       label: 'ارائه‌دهنده / وام‌دهنده',
@@ -412,12 +479,16 @@ class PlanDetailScreen extends StatelessWidget {
                 _InstallmentCard(
                   installment: installment,
                   canEdit: controller.canEditInstallment(installment),
+                  canEditReceipt:
+                      PlanPermissions.canEditReceiptNote(plan.accessRole),
                   quickBlur: quickBlur,
                   todayIso: tehranTodayIso(),
                   onTogglePaid: (paid) =>
                       _togglePaid(context, installment.id, paid),
                   onEdit: () =>
                       _openInstallmentEditor(context, installment),
+                  onEditReceipt: () =>
+                      _openReceiptNoteEditor(context, installment),
                 ),
                 const SizedBox(height: 10),
               ],
@@ -433,18 +504,22 @@ class _InstallmentCard extends StatelessWidget {
   const _InstallmentCard({
     required this.installment,
     required this.canEdit,
+    required this.canEditReceipt,
     required this.quickBlur,
     required this.todayIso,
     required this.onTogglePaid,
     required this.onEdit,
+    required this.onEditReceipt,
   });
 
   final Installment installment;
   final bool canEdit;
+  final bool canEditReceipt;
   final bool quickBlur;
   final String todayIso;
   final ValueChanged<bool> onTogglePaid;
   final VoidCallback onEdit;
+  final VoidCallback onEditReceipt;
 
   @override
   Widget build(BuildContext context) {
@@ -502,31 +577,12 @@ class _InstallmentCard extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Text(
-                          installment.dueDate,
-                          textDirection: TextDirection.ltr,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurface.withValues(alpha: 0.55),
-                          ),
-                        ),
-                        if (installment.hasReceipt) ...[
-                          const SizedBox(width: 8),
-                          Icon(
-                            Icons.receipt_long_rounded,
-                            size: 15,
-                            color: scheme.primary,
-                          ),
-                          const SizedBox(width: 2),
-                          Text(
-                            'رسید',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.primary,
-                            ),
-                          ),
-                        ],
-                      ],
+                    Text(
+                      installment.dueDate,
+                      textDirection: TextDirection.ltr,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurface.withValues(alpha: 0.55),
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -538,12 +594,26 @@ class _InstallmentCard extends StatelessWidget {
                             : scheme.onSurface,
                       ),
                     ),
-                    if (installment.receiptNote.isNotEmpty) ...[
+                    if (installment.hasReceipt ||
+                        installment.receiptNote.trim().isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      ReceiptIndicator(installment: installment),
+                    ],
+                    if (canEditReceipt) ...[
                       const SizedBox(height: 4),
-                      Text(
-                        'یادداشت رسید: ${installment.receiptNote}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurface.withValues(alpha: 0.65),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                          ),
+                          onPressed: onEditReceipt,
+                          icon: const Icon(Icons.notes_rounded, size: 16),
+                          label: const Text('ثبت / ویرایش کد پیگیری رسید'),
                         ),
                       ),
                     ],
@@ -776,6 +846,177 @@ class _InstallmentEditSheetState extends State<_InstallmentEditSheet> {
                               child: CircularProgressIndicator(strokeWidth: 2.4),
                             )
                           : const Text('ذخیره قسط'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ReceiptNoteSheet extends StatefulWidget {
+  const _ReceiptNoteSheet({required this.installment});
+
+  final Installment installment;
+
+  @override
+  State<_ReceiptNoteSheet> createState() => _ReceiptNoteSheetState();
+}
+
+class _ReceiptNoteSheetState extends State<_ReceiptNoteSheet> {
+  late final TextEditingController _noteController;
+  String? _errorText;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _noteController = TextEditingController(text: widget.installment.receiptNote);
+  }
+
+  @override
+  void dispose() {
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final normalized = normalizeReceiptNoteInput(_noteController.text);
+    if (normalized == null) {
+      setState(() => _errorText = receiptNoteTooLongMessage);
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _errorText = null;
+    });
+    final controller = context.read<PlansController>();
+    final result = await controller.updateReceiptNote(
+      widget.installment.id,
+      normalized,
+    );
+    if (!mounted) return;
+    if (result.ok) {
+      Navigator.of(context).pop(result);
+    } else {
+      setState(() {
+        _saving = false;
+        _errorText = result.errorMessage ?? 'ذخیره یادداشت رسید ناموفق بود.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: scheme.onSurface.withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'ثبت / ویرایش کد پیگیری رسید',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'بستن',
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.4)),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      widget.installment.planTitle,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurface.withValues(alpha: 0.7),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _noteController,
+                      enabled: !_saving,
+                      maxLength: receiptNoteMaxLength,
+                      maxLines: 3,
+                      decoration: const InputDecoration(
+                        labelText: 'کد پیگیری / یادداشت رسید',
+                        hintText: 'مثلاً کد پیگیری تراکنش یا شماره فیش',
+                        helperText:
+                            'خالی گذاشتن این فیلد، یادداشت رسید را پاک می‌کند.',
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'برای نمایش نشان «📎 رسید تلگرام» باید عکس رسید را از طریق ربات تلگرام ارسال کنید.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurface.withValues(alpha: 0.65),
+                        height: 1.6,
+                      ),
+                    ),
+                    if (_errorText != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: scheme.errorContainer.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          _errorText!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onErrorContainer,
+                            height: 1.6,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: _saving ? null : _save,
+                      child: _saving
+                          ? const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(strokeWidth: 2.4),
+                            )
+                          : const Text('ذخیره یادداشت رسید'),
                     ),
                   ],
                 ),

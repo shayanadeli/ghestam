@@ -43,7 +43,7 @@ enum PlanRole {
   String get labelFa => switch (this) {
         PlanRole.owner => 'مالک',
         PlanRole.editor => 'ویرایشگر',
-        PlanRole.viewer => 'بیننده',
+        PlanRole.viewer => 'مشاهده‌گر',
       };
 }
 

@@ -5,11 +5,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'core/theme/theme_controller.dart';
+import 'data/repositories/shares_repository.dart';
 import 'features/analytics/analytics_controller.dart';
 import 'features/auth/auth_controller.dart';
 import 'features/auth/auth_gate.dart';
 import 'features/plans/plans_controller.dart';
 import 'features/settings/settings_controller.dart';
+import 'features/shares/share_accept_controller.dart';
+import 'features/shares/share_accept_prompt.dart';
 
 class GhestamApp extends StatelessWidget {
   const GhestamApp({
@@ -19,6 +22,8 @@ class GhestamApp extends StatelessWidget {
     required this.plansController,
     required this.analyticsController,
     required this.settingsController,
+    required this.sharesRepository,
+    required this.shareAcceptController,
   });
 
   final ThemeController themeController;
@@ -26,6 +31,8 @@ class GhestamApp extends StatelessWidget {
   final PlansController plansController;
   final AnalyticsController analyticsController;
   final SettingsController settingsController;
+  final SharesRepository sharesRepository;
+  final ShareAcceptController shareAcceptController;
 
   @override
   Widget build(BuildContext context) {
@@ -39,6 +46,10 @@ class GhestamApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<SettingsController>.value(
           value: settingsController,
+        ),
+        Provider<SharesRepository>.value(value: sharesRepository),
+        ChangeNotifierProvider<ShareAcceptController>.value(
+          value: shareAcceptController,
         ),
       ],
       child: Consumer<ThemeController>(
@@ -62,7 +73,7 @@ class GhestamApp extends StatelessWidget {
                 child: child ?? const SizedBox.shrink(),
               );
             },
-            home: const AuthGate(),
+            home: const ShareAcceptPromptHost(child: AuthGate()),
           );
         },
       ),

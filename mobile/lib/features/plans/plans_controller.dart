@@ -6,6 +6,7 @@ import '../../core/storage/offline_cache.dart';
 import '../../data/models/installment.dart';
 import '../../data/models/plan.dart';
 import '../../data/repositories/plans_repository.dart';
+import 'plan_permissions.dart';
 
 class PlansActionResult {
   const PlansActionResult._({
@@ -55,6 +56,8 @@ class PlansController extends ChangeNotifier {
       'در حالت آفلاین امکان تغییر داده‌ها وجود ندارد. برای ویرایش، اتصال اینترنت را برقرار کرده و دوباره تلاش کنید.';
   static const String viewerReadOnlyMessage =
       'شما به این طرح فقط دسترسی مشاهده دارید و امکان ویرایش آن را ندارید.';
+  static const String shareOwnerOnlyMessage =
+      'فقط مالک طرح می‌تواند لینک دعوت بسازد یا اشتراک را لغو کند.';
 
   List<Plan> _plans = const <Plan>[];
   List<Installment> _installments = const <Installment>[];
@@ -440,6 +443,24 @@ class PlansController extends ChangeNotifier {
 
   Future<PlansActionResult> togglePaid(int installmentId, bool paid) =>
       patchInstallment(installmentId, <String, dynamic>{'paid': paid});
+
+  /// Trims and validates a receipt tracking note (max 500 chars; empty
+  /// clears it) before sending `PATCH /api/installments/:id`.
+  Future<PlansActionResult> updateReceiptNote(
+    int installmentId,
+    String receiptNote,
+  ) {
+    final normalized = normalizeReceiptNoteInput(receiptNote);
+    if (normalized == null) {
+      return Future<PlansActionResult>.value(
+        PlansActionResult.failure(receiptNoteTooLongMessage),
+      );
+    }
+    return patchInstallment(
+      installmentId,
+      <String, dynamic>{'receipt_note': normalized},
+    );
+  }
 
   Future<PlansActionResult> updateInstallment(
     int installmentId, {

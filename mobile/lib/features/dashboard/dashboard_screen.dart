@@ -6,10 +6,12 @@ import '../../core/format/persian.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../data/models/analytics.dart';
 import '../../data/models/installment.dart';
+import '../../data/models/plan.dart';
 import '../analytics/analytics_controller.dart';
 import '../auth/auth_controller.dart';
 import '../plans/plan_detail_screen.dart';
 import '../plans/plan_feedback.dart';
+import '../plans/plan_shared_widgets.dart';
 import '../plans/plans_controller.dart';
 
 class DashboardScreen extends StatelessWidget {
@@ -42,6 +44,27 @@ class DashboardScreen extends StatelessWidget {
     final initialLoading = controller.loading && !controller.hasLoaded;
     final freedom =
         initialLoading ? null : analyticsController.analytics?.freedom;
+
+    Widget upcomingCard(Installment installment) {
+      final plan = controller.planById(installment.planId);
+      return _UpcomingInstallmentCard(
+        installment: installment,
+        plan: plan,
+        planRemainingAmount:
+            plan == null ? 0 : controller.remainingAmountForPlan(plan),
+        quickBlur: quickBlur,
+        todayIso: todayIso,
+        canEdit: controller.canEditInstallment(installment),
+        onMarkPaid: () => _markPaid(context, installment.id),
+        onOpenPlan: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => PlanDetailScreen(planId: installment.planId),
+            ),
+          );
+        },
+      );
+    }
 
     return RefreshIndicator(
       onRefresh: controller.refresh,
@@ -272,21 +295,7 @@ class DashboardScreen extends StatelessWidget {
             )
           else
             for (final installment in unpaid) ...[
-              _UpcomingInstallmentCard(
-                installment: installment,
-                quickBlur: quickBlur,
-                todayIso: todayIso,
-                canEdit: controller.canEditInstallment(installment),
-                onMarkPaid: () => _markPaid(context, installment.id),
-                onOpenPlan: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          PlanDetailScreen(planId: installment.planId),
-                    ),
-                  );
-                },
-              ),
+              upcomingCard(installment),
               const SizedBox(height: 10),
             ],
           const SizedBox(height: 16),
@@ -502,6 +511,8 @@ class _StatBox extends StatelessWidget {
 class _UpcomingInstallmentCard extends StatelessWidget {
   const _UpcomingInstallmentCard({
     required this.installment,
+    required this.plan,
+    required this.planRemainingAmount,
     required this.quickBlur,
     required this.todayIso,
     required this.canEdit,
@@ -510,6 +521,8 @@ class _UpcomingInstallmentCard extends StatelessWidget {
   });
 
   final Installment installment;
+  final Plan? plan;
+  final int planRemainingAmount;
   final bool quickBlur;
   final String todayIso;
   final bool canEdit;
@@ -616,6 +629,19 @@ class _UpcomingInstallmentCard extends StatelessWidget {
                         color: overdue ? scheme.error : scheme.primary,
                       ),
                     ),
+                    if (installment.hasReceipt ||
+                        installment.receiptNote.trim().isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      ReceiptIndicator(installment: installment),
+                    ],
+                    if (plan != null && plan!.isShared) ...[
+                      const SizedBox(height: 8),
+                      SharedPlanBanner(
+                        plan: plan!,
+                        remainingAmount: planRemainingAmount,
+                        quickBlur: quickBlur,
+                      ),
+                    ],
                     if (!canEdit) ...[
                       const SizedBox(height: 4),
                       Row(

@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app.dart';
 import 'core/api/api_client.dart';
 import 'core/config.dart';
+import 'core/deep_links/deep_link_service.dart';
 import 'core/storage/offline_cache.dart';
 import 'core/storage/prefs_store.dart';
 import 'core/storage/secure_store.dart';
@@ -15,10 +16,12 @@ import 'data/repositories/analytics_repository.dart';
 import 'data/repositories/auth_repository.dart';
 import 'data/repositories/plans_repository.dart';
 import 'data/repositories/settings_repository.dart';
+import 'data/repositories/shares_repository.dart';
 import 'features/analytics/analytics_controller.dart';
 import 'features/auth/auth_controller.dart';
 import 'features/plans/plans_controller.dart';
 import 'features/settings/settings_controller.dart';
+import 'features/shares/share_accept_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -40,6 +43,7 @@ Future<void> main() async {
     secureStore: secureStore,
   );
   final plansRepository = PlansRepository(client: apiClient);
+  final sharesRepository = SharesRepository(client: apiClient);
   final settingsRepository = SettingsRepository(client: apiClient);
   final analyticsRepository = AnalyticsRepository(client: apiClient);
 
@@ -69,8 +73,16 @@ Future<void> main() async {
     isOffline: () => plansController.offline,
   );
 
-  // Logout / 401 wipes in-memory and cached plans/analytics immediately.
+  final shareAcceptController = ShareAcceptController(
+    repository: sharesRepository,
+    plansController: plansController,
+    authController: authController,
+  );
+  final deepLinkService = DeepLinkService();
+
+  // Logout / 401 wipes in-memory and cached plans/analytics/invite state.
   authController.onLocalDataWiped = () async {
+    shareAcceptController.clearAfterLogout();
     analyticsController.reset();
     await plansController.clearAfterLogout();
   };
@@ -85,8 +97,15 @@ Future<void> main() async {
       plansController: plansController,
       analyticsController: analyticsController,
       settingsController: settingsController,
+      sharesRepository: sharesRepository,
+      shareAcceptController: shareAcceptController,
     ),
   );
 
+  unawaited(
+    deepLinkService.start(
+      onShareToken: shareAcceptController.submitToken,
+    ),
+  );
   unawaited(authController.bootstrap());
 }

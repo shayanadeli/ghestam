@@ -11,7 +11,7 @@ enum ShareRole {
   String get apiValue => name;
 
   String get labelFa => switch (this) {
-        ShareRole.viewer => 'بیننده',
+        ShareRole.viewer => 'مشاهده‌گر',
         ShareRole.editor => 'ویرایشگر',
       };
 }

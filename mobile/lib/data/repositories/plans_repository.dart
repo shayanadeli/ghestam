@@ -226,8 +226,12 @@ class PlansRepository {
       payload['paid'] = paid;
     }
     if (input.containsKey('receipt_note') && input['receipt_note'] != null) {
-      payload['receipt_note'] =
+      final receiptNote =
           _optionalString(input['receipt_note'], 'receipt_note').trim();
+      if (receiptNote.length > 500) {
+        throw ArgumentError('receipt_note must be at most 500 characters');
+      }
+      payload['receipt_note'] = receiptNote;
     }
     if (input.containsKey('receipt_file_id')) {
       final fileId = input['receipt_file_id'];

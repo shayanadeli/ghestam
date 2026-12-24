@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/deep_links/deep_link_service.dart';
 import '../../core/format/jalali_format.dart';
 import '../../core/format/persian.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../data/models/plan.dart';
+import '../shares/share_accept_controller.dart';
 import 'plan_detail_screen.dart';
 import 'plan_form_sheet.dart';
+import 'plan_shared_widgets.dart';
 import 'plans_controller.dart';
 
 class PlansScreen extends StatefulWidget {
@@ -30,6 +33,15 @@ class _PlansScreenState extends State<PlansScreen> {
       return;
     }
     await showPlanFormSheet(context);
+  }
+
+  Future<void> _openAcceptInviteDialog() async {
+    final token = await showDialog<String>(
+      context: context,
+      builder: (_) => const _AcceptInviteDialog(),
+    );
+    if (token == null || !mounted) return;
+    context.read<ShareAcceptController>().submitToken(token);
   }
 
   @override
@@ -75,6 +87,14 @@ class _PlansScreenState extends State<PlansScreen> {
                     setState(() => _showArchived = selection.first);
                   }
                 },
+              ),
+            ),
+            const SizedBox(height: 10),
+            Center(
+              child: OutlinedButton.icon(
+                onPressed: _openAcceptInviteDialog,
+                icon: const Icon(Icons.link_rounded, size: 18),
+                label: const Text('پذیرش لینک دعوت'),
               ),
             ),
             const SizedBox(height: 14),
@@ -123,6 +143,77 @@ class _PlansScreenState extends State<PlansScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _AcceptInviteDialog extends StatefulWidget {
+  const _AcceptInviteDialog();
+
+  @override
+  State<_AcceptInviteDialog> createState() => _AcceptInviteDialogState();
+}
+
+class _AcceptInviteDialogState extends State<_AcceptInviteDialog> {
+  final TextEditingController _textController = TextEditingController();
+  String? _localError;
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final parsed = DeepLinkService.extractShareTokenFromText(
+      _textController.text,
+    );
+    if (parsed == null) {
+      setState(() => _localError = 'لینک دعوت نامعتبر است.');
+      return;
+    }
+    Navigator.of(context).pop(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: const Text('پذیرش لینک دعوت'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'لینک دعوت ارسال‌شده را اینجا بچسبانید تا به طرح مشترک اضافه شوید.',
+            style: theme.textTheme.bodySmall?.copyWith(height: 1.6),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _textController,
+            autofocus: true,
+            textDirection: TextDirection.ltr,
+            textAlign: TextAlign.left,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: 'لینک دعوت',
+              hintText:
+                  'https://ghestam.wandering-queen-6be1.workers.dev/share/…',
+              errorText: _localError,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('انصراف'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('ادامه'),
+        ),
+      ],
     );
   }
 }
@@ -195,25 +286,11 @@ class _PlanCard extends StatelessWidget {
                 ],
               ),
               if (plan.isShared) ...[
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Icon(
-                      Icons.people_alt_outlined,
-                      size: 15,
-                      color: scheme.tertiary,
-                    ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        'طرح اشتراکی (${plan.accessRole.labelFa})${plan.ownerName != null ? ' — مالک: ${plan.ownerName}' : ''}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.tertiary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
+                const SizedBox(height: 10),
+                SharedPlanBanner(
+                  plan: plan,
+                  remainingAmount: remaining,
+                  quickBlur: quickBlur,
                 ),
               ],
               const SizedBox(height: 12),
