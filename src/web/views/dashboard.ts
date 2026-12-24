@@ -2,7 +2,8 @@ import type { Installment } from '../../shared/types';
 import { money, faNum, dueLabel, jalaliMonthKey, jalaliMonthLabel, todayIso } from '../format';
 import { esc } from '../dom';
 import { icon } from '../icons';
-import { state } from '../store';
+import { canEditPlan, planById, state } from '../store';
+import { receiptIndicator } from './plan-shared';
 
 function sumAmounts(items: Installment[]): number {
   return items.reduce((total, item) => total + item.amount, 0);
@@ -10,22 +11,27 @@ function sumAmounts(items: Installment[]): number {
 
 function upcomingRow(item: Installment): string {
   const overdue = item.due_date < todayIso();
-  return `
-    <div class="list-row">
-      <button
+  const canEdit = canEditPlan(planById(item.plan_id));
+  const checkControl = canEdit
+    ? `<button
         class="inst-check"
         data-action="toggle-paid"
         data-id="${item.id}"
         data-paid="0"
         aria-label="ثبت پرداخت ${esc(item.plan_title)}"
         title="ثبت پرداخت"
-      >${icon('check')}</button>
+      >${icon('check')}</button>`
+    : `<span class="inst-check is-static" aria-hidden="true">${icon('check')}</span>`;
+  return `
+    <div class="list-row">
+      ${checkControl}
       <div class="list-row-main">
         <div class="list-row-title">${esc(item.plan_title)}</div>
         <div class="list-row-sub">
           <span${overdue ? ' style="color:var(--danger);font-weight:700"' : ''}>${esc(dueLabel(item.due_date))}</span>
           ${overdue ? '<span class="badge badge--danger">سررسید گذشته</span>' : ''}
         </div>
+        ${receiptIndicator(item)}
       </div>
       <div class="list-row-amount">${esc(money(item.amount))}</div>
     </div>`;
@@ -205,7 +211,11 @@ export function dashboardView(): string {
                     ${faNum(overdue.length)} قسط سررسید گذشته دارید
                   </div>
                   <div class="tiny" style="color:var(--danger);opacity:.85">
-                    مجموع ${esc(money(sumAmounts(overdue)))} — با زدن دکمه تیک، پرداخت را ثبت کنید.
+                    مجموع ${esc(money(sumAmounts(overdue)))} — ${
+                      overdue.some((item) => canEditPlan(planById(item.plan_id)))
+                        ? 'با زدن دکمه تیک، پرداخت را ثبت کنید.'
+                        : 'برای پیگیری، به بخش اقساط بروید.'
+                    }
                   </div>
                 </div>
               </div>

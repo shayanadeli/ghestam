@@ -13,6 +13,7 @@ import {
   api,
   onUnauthorized,
   type CreatePlanInput,
+  type CreatePlanShareInput,
   type UpdatePlanInput,
   type UpdateSettingsInput,
 } from './api';
@@ -26,6 +27,10 @@ import {
   defaultSimulatorForm,
   onRender,
   planById,
+  canEditInstallment,
+  canEditPlan,
+  canManageShares,
+  canViewMembers,
   render,
   setState,
   state,
@@ -37,10 +42,69 @@ import { dashboardView } from './views/dashboard';
 import { plansView } from './views/plans';
 import { settingsView } from './views/settings';
 import { applyPlanTypeVisibility, planSheetView } from './views/plan-sheet';
+import { parseSharePercent } from './views/plan-shared';
 
 const THEME_IDS: ThemeId[] = ['navy', 'green', 'teal', 'graphite'];
 const MODE_IDS: ColorMode[] = ['auto', 'light', 'dark'];
 const PLAN_TYPES: PlanType[] = ['installment', 'check', 'single'];
+const INVITE_STORAGE_KEY = 'ghestam.pendingInvite';
+
+function readStoredInvite(): string | null {
+  try {
+    const value = sessionStorage.getItem(INVITE_STORAGE_KEY);
+    const token = value?.trim() ?? '';
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+function clearStoredInvite(): void {
+  try {
+    sessionStorage.removeItem(INVITE_STORAGE_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Captures `/share/:token` on load and preserves it in sessionStorage until login. */
+function captureInviteRoute(): string | null {
+  const match = window.location.pathname.match(/^\/share\/([^/]+)\/?$/);
+  if (match) {
+    let token = match[1];
+    try {
+      token = decodeURIComponent(token);
+    } catch {
+      /* keep raw segment */
+    }
+    token = token.trim();
+    if (token) {
+      try {
+        sessionStorage.setItem(INVITE_STORAGE_KEY, token);
+      } catch {
+        /* storage unavailable */
+      }
+      return token;
+    }
+  }
+  return readStoredInvite();
+}
+
+function replaceInviteUrl(): void {
+  if (window.location.pathname.startsWith('/share/')) {
+    window.history.replaceState(null, '', '/');
+  }
+}
+
+function closedSheetPatch() {
+  return {
+    sheet: null,
+    shares: [],
+    sharesLoading: false,
+    sharesError: '',
+    shareCreated: null,
+  };
+}
 
 const TABS: { id: TabId; label: string; icon: 'home' | 'list' | 'chart' | 'settings' }[] = [
   { id: 'dashboard', label: 'خانه', icon: 'home' },
@@ -76,6 +140,7 @@ function isPlanType(value: string): value is PlanType {
 // ---------------------------------------------------------------------------
 
 async function bootstrap(): Promise<void> {
+  const pendingInviteToken = captureInviteRoute();
   setState({
     screen: 'loading',
     screenError: '',
@@ -91,11 +156,18 @@ async function bootstrap(): Promise<void> {
     plansFilter: 'active',
     expandedPlanId: null,
     editingInstallmentId: null,
+    editingReceiptId: null,
     sheet: null,
     newPlanType: 'installment',
     locked: false,
     busy: false,
     toast: null,
+    shares: [],
+    sharesLoading: false,
+    sharesError: '',
+    shareCreated: null,
+    pendingInviteToken,
+    inviteBusy: false,
   });
 
   try {
@@ -104,7 +176,10 @@ async function bootstrap(): Promise<void> {
     setState({ user: me.user, locked: me.user.pin_enabled });
     const data = await api.plans();
     setState({ screen: 'app', plans: data.plans, installments: data.installments });
-    if (!state.locked) void refreshAnalytics();
+    if (!state.locked) {
+      void refreshAnalytics();
+      if (state.pendingInviteToken) void acceptPendingInvite();
+    }
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       setState({
@@ -148,6 +223,11 @@ function loginView(): string {
         <p class="auth-text" style="font-size:11.5px">
           اگر قبلاً وارد شده بودید، ممکن است نشست شما منقضی شده باشد؛ مینی‌اپ را دوباره از ربات باز کنید.
         </p>
+        ${
+          state.pendingInviteToken
+            ? '<p class="auth-text invite-hint">دعوت اشتراک طرح ثبت شد؛ پس از ورود، عضویت شما به‌طور خودکار فعال می‌شود.</p>'
+            : ''
+        }
         <div class="auth-actions">
           <a class="btn btn-primary" href="https://t.me/ghestmbot" target="_blank" rel="noopener noreferrer">
             ${icon('external')} باز کردن ربات در تلگرام
@@ -291,6 +371,11 @@ function appView(): string {
     <div class="shell">
       ${topbarView()}
       ${state.busy ? '<div class="busy-line" aria-hidden="true"></div>' : ''}
+      ${
+        state.inviteBusy
+          ? `<div class="invite-banner" role="status">${icon('link')} <span>در حال پذیرش دعوت اشتراک…</span></div>`
+          : ''
+      }
       ${content}
       ${tabbarView()}
       ${planSheetView()}
@@ -411,12 +496,95 @@ async function refreshAnalytics(): Promise<void> {
   }
 }
 
+let inviteAttemptToken: string | null = null;
+
+async function acceptPendingInvite(): Promise<void> {
+  const token = state.pendingInviteToken;
+  if (!token || state.screen !== 'app' || state.locked || state.inviteBusy) return;
+  if (inviteAttemptToken === token) return;
+  inviteAttemptToken = token;
+  setState({ inviteBusy: true });
+  try {
+    const res = await api.acceptPlanShare(token);
+    clearStoredInvite();
+    replaceInviteUrl();
+    inviteAttemptToken = null;
+    setState({ pendingInviteToken: null });
+    const planTitle = res.plan?.title ? `«${res.plan.title}»` : 'طرح';
+    const role =
+      res.plan?.access_role === 'editor'
+        ? 'ویرایشگر'
+        : res.plan?.access_role === 'viewer'
+          ? 'مشاهده‌گر'
+          : '';
+    const successMessage = res.already_member
+      ? `شما از قبل عضو ${planTitle} هستید.`
+      : `به ${planTitle}${role ? ` با نقش ${role}` : ''} اضافه شدید.`;
+    try {
+      const data = await api.plans();
+      setState({
+        inviteBusy: false,
+        plans: data.plans,
+        installments: data.installments,
+      });
+      void refreshAnalytics();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) throw err;
+      setState({ inviteBusy: false });
+    }
+    haptic('success');
+    toast(successMessage);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      inviteAttemptToken = null;
+      setState({ inviteBusy: false });
+      return;
+    }
+    if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+      clearStoredInvite();
+      replaceInviteUrl();
+      inviteAttemptToken = null;
+      setState({ pendingInviteToken: null, inviteBusy: false });
+      haptic('error');
+      toast(
+        err.status === 404
+          ? 'لینک دعوت نامعتبر یا منقضی است.'
+          : 'قبلاً عضو این طرح هستید یا مالک طرح هستید.',
+        'error',
+      );
+      return;
+    }
+    setState({ inviteBusy: false });
+    haptic('error');
+    toast(errorMessage(err), 'error');
+  }
+}
+
+async function loadShares(planId: number): Promise<void> {
+  if (state.sheet?.kind !== 'share' || state.sheet.planId !== planId) return;
+  setState({ sharesLoading: true, sharesError: '' });
+  try {
+    const res = await api.getPlanShares(planId);
+    if (state.sheet?.kind !== 'share' || state.sheet.planId !== planId) return;
+    setState({ shares: res.shares, sharesLoading: false, sharesError: '' });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    if (state.sheet?.kind !== 'share' || state.sheet.planId !== planId) return;
+    setState({ sharesLoading: false, sharesError: errorMessage(err) });
+  }
+}
+
 function lockedStatePatch() {
   analyticsRequestSeq++;
   return {
     locked: true,
     sheet: null,
     editingInstallmentId: null,
+    editingReceiptId: null,
+    shares: [],
+    sharesLoading: false,
+    sharesError: '',
+    shareCreated: null,
     analytics: null,
     analyticsLoading: false,
     analyticsError: '',
@@ -523,7 +691,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
   if (!target) return;
 
   if (target.classList.contains('sheet-backdrop')) {
-    setState({ sheet: null });
+    setState(closedSheetPatch());
     return;
   }
 
@@ -538,7 +706,12 @@ async function handleClick(event: MouseEvent): Promise<void> {
         return;
       }
       haptic('tap');
-      setState({ tab, sheet: null, editingInstallmentId: null });
+      setState({
+        tab,
+        ...closedSheetPatch(),
+        editingInstallmentId: null,
+        editingReceiptId: null,
+      });
       if (tab === 'analytics' && !state.analytics && !state.analyticsLoading) {
         void refreshAnalytics();
       }
@@ -580,26 +753,96 @@ async function handleClick(event: MouseEvent): Promise<void> {
     case 'filter-plans': {
       const filter = button.dataset.filter;
       if (filter !== 'active' && filter !== 'archived') return;
-      setState({ plansFilter: filter, expandedPlanId: null, editingInstallmentId: null });
+      setState({ plansFilter: filter, expandedPlanId: null, editingInstallmentId: null, editingReceiptId: null });
       return;
     }
 
     case 'open-create': {
       haptic('tap');
-      setState({ sheet: { kind: 'create' }, newPlanType: 'installment', editingInstallmentId: null });
+      setState({
+        sheet: { kind: 'create' },
+        newPlanType: 'installment',
+        editingInstallmentId: null,
+        editingReceiptId: null,
+        shares: [],
+        sharesLoading: false,
+        sharesError: '',
+        shareCreated: null,
+      });
       return;
     }
 
     case 'open-edit': {
       const id = Number(button.dataset.id);
-      if (!Number.isFinite(id) || !planById(id)) return;
+      const plan = planById(id);
+      if (!Number.isFinite(id) || !plan || !canEditPlan(plan)) return;
       haptic('tap');
-      setState({ sheet: { kind: 'edit', planId: id }, editingInstallmentId: null });
+      setState({
+        sheet: { kind: 'edit', planId: id },
+        editingInstallmentId: null,
+        editingReceiptId: null,
+        shares: [],
+        sharesLoading: false,
+        sharesError: '',
+        shareCreated: null,
+      });
+      return;
+    }
+
+    case 'open-share': {
+      const id = Number(button.dataset.id);
+      const plan = planById(id);
+      if (!Number.isFinite(id) || !plan || !canViewMembers(plan)) return;
+      haptic('tap');
+      setState({
+        sheet: { kind: 'share', planId: id },
+        editingInstallmentId: null,
+        editingReceiptId: null,
+        shares: [],
+        sharesLoading: true,
+        sharesError: '',
+        shareCreated: null,
+      });
+      void loadShares(id);
+      return;
+    }
+
+    case 'retry-shares': {
+      const id = Number(button.dataset.id);
+      const plan = planById(id);
+      if (!Number.isFinite(id) || !plan || !canViewMembers(plan)) return;
+      haptic('tap');
+      void loadShares(id);
+      return;
+    }
+
+    case 'revoke-share': {
+      const planId = Number(button.dataset.planId);
+      const shareId = Number(button.dataset.id);
+      const plan = planById(planId);
+      if (!Number.isFinite(planId) || !Number.isFinite(shareId) || !plan || !canManageShares(plan)) {
+        return;
+      }
+      const confirmed = window.confirm(
+        'اشتراک این عضو لغو شود؟ دسترسی او به این طرح فوراً قطع می‌شود و لینک دعوتش از کار می‌افتد.',
+      );
+      if (!confirmed) return;
+      await runAction(async () => {
+        await api.deletePlanShare(planId, shareId);
+        if (state.sheet?.kind === 'share' && state.sheet.planId === planId) {
+          setState({
+            shares: state.shares.filter((share) => share.id !== shareId),
+            shareCreated: state.shareCreated?.id === shareId ? null : state.shareCreated,
+          });
+        }
+        haptic('success');
+        toast('اشتراک لغو شد');
+      });
       return;
     }
 
     case 'close-sheet': {
-      setState({ sheet: null });
+      setState(closedSheetPatch());
       return;
     }
 
@@ -609,15 +852,17 @@ async function handleClick(event: MouseEvent): Promise<void> {
       setState({
         expandedPlanId: state.expandedPlanId === id ? null : id,
         editingInstallmentId: null,
+        editingReceiptId: null,
       });
       return;
     }
 
     case 'edit-inst': {
       const id = Number(button.dataset.id);
-      if (!Number.isFinite(id)) return;
+      if (!Number.isFinite(id) || !canEditInstallment(id)) return;
       setState({
         editingInstallmentId: state.editingInstallmentId === id ? null : id,
+        editingReceiptId: null,
       });
       return;
     }
@@ -627,10 +872,25 @@ async function handleClick(event: MouseEvent): Promise<void> {
       return;
     }
 
+    case 'edit-receipt': {
+      const id = Number(button.dataset.id);
+      if (!Number.isFinite(id) || !canEditInstallment(id)) return;
+      setState({
+        editingReceiptId: state.editingReceiptId === id ? null : id,
+        editingInstallmentId: null,
+      });
+      return;
+    }
+
+    case 'close-receipt-edit': {
+      setState({ editingReceiptId: null });
+      return;
+    }
+
     case 'toggle-paid': {
       const id = Number(button.dataset.id);
       const item = state.installments.find((entry) => entry.id === id);
-      if (!item) return;
+      if (!item || !canEditInstallment(id)) return;
       const nextPaid = item.paid_at === null;
       await runAction(async () => {
         const res = await api.updateInstallment(id, { paid: nextPaid });
@@ -650,7 +910,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
     case 'archive-plan': {
       const id = Number(button.dataset.id);
       const plan = planById(id);
-      if (!plan) return;
+      if (!plan || !canEditPlan(plan)) return;
       const nextArchived = !plan.archived;
       await runAction(async () => {
         const res = await api.updatePlan(id, { archived: nextArchived });
@@ -659,6 +919,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
           installments: res.installments,
           expandedPlanId: nextArchived && state.expandedPlanId === id ? null : state.expandedPlanId,
           editingInstallmentId: nextArchived ? null : state.editingInstallmentId,
+          editingReceiptId: nextArchived ? null : state.editingReceiptId,
         });
         void refreshAnalytics();
         haptic('success');
@@ -670,7 +931,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
     case 'delete-plan': {
       const id = Number(button.dataset.id);
       const plan = planById(id);
-      if (!plan) return;
+      if (!plan || !canManageShares(plan)) return;
       const confirmed = window.confirm(
         `طرح «${plan.title}» و همه اقساط آن برای همیشه حذف شود؟ این کار قابل بازگشت نیست.`,
       );
@@ -682,7 +943,9 @@ async function handleClick(event: MouseEvent): Promise<void> {
           installments: res.installments,
           expandedPlanId: state.expandedPlanId === id ? null : state.expandedPlanId,
           editingInstallmentId: null,
+          editingReceiptId: null,
           sheet: state.sheet?.kind === 'edit' && state.sheet.planId === id ? null : state.sheet,
+          ...(state.sheet?.kind === 'share' && state.sheet.planId === id ? closedSheetPatch() : {}),
         });
         void refreshAnalytics();
         haptic('success');
@@ -704,7 +967,7 @@ async function handleClick(event: MouseEvent): Promise<void> {
       const ok = await copyText(text);
       if (ok) {
         haptic('success');
-        toast('متن کپی شد');
+        toast(button.dataset.copyKind === 'invite' ? 'لینک دعوت کپی شد' : 'متن کپی شد');
       } else {
         haptic('error');
         toast('کپی انجام نشد؛ متن را دستی کپی کنید.', 'error');
@@ -903,6 +1166,7 @@ async function handleLockSubmit(form: HTMLFormElement): Promise<void> {
       haptic('success');
       setState({ locked: false });
       void refreshAnalytics();
+      if (state.pendingInviteToken) void acceptPendingInvite();
     } else {
       haptic('error');
       setError(form, 'رمز اشتباه است. دوباره تلاش کنید.');
@@ -1017,6 +1281,8 @@ async function handlePlanSubmit(form: HTMLFormElement): Promise<void> {
 
   // Edit: PATCH /api/plans/:id only accepts the fields below.
   if (!Number.isFinite(planId) || planId <= 0) return fail('طرح موردنظر پیدا نشد.');
+  const editPlan = planById(planId);
+  if (!editPlan || !canEditPlan(editPlan)) return fail('دسترسی ویرایش این طرح را ندارید.');
   const input: UpdatePlanInput = { ...common };
   if (form.dataset.busy === '1') return;
   form.dataset.busy = '1';
@@ -1044,6 +1310,7 @@ async function handleInstallmentSubmit(form: HTMLFormElement): Promise<void> {
   setError(form, '');
   const id = Number(form.dataset.id);
   if (!Number.isFinite(id)) return fail('قسط موردنظر پیدا نشد.');
+  if (!canEditInstallment(id)) return fail('دسترسی ویرایش این قسط را ندارید.');
   const amount = parseAmount(fieldValue(form, 'amount'));
   if (amount === null) return fail('مبلغ قسط باید عددی صحیح و مثبت باشد.');
   const dueDate = readJalaliField(form, 'due_date');
@@ -1068,6 +1335,86 @@ async function handleInstallmentSubmit(form: HTMLFormElement): Promise<void> {
     });
     void refreshAnalytics();
     toast('قسط به‌روزرسانی شد');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    fail(errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
+
+async function handleReceiptSubmit(form: HTMLFormElement): Promise<void> {
+  const fail = (message: string): void => {
+    haptic('error');
+    setError(form, message);
+  };
+  setError(form, '');
+  const id = Number(form.dataset.id);
+  if (!Number.isFinite(id)) return fail('قسط موردنظر پیدا نشد.');
+  if (!canEditInstallment(id)) return fail('دسترسی ویرایش این قسط را ندارید.');
+  const receiptNote = fieldValue(form, 'receipt_note');
+  if (receiptNote.length > 500) return fail('یادداشت رسید نمی‌تواند بیشتر از ۵۰۰ کاراکتر باشد.');
+
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const res = await api.updateInstallment(id, { receipt_note: receiptNote });
+    haptic('success');
+    setState({
+      plans: res.plans,
+      installments: res.installments,
+      editingReceiptId: null,
+    });
+    toast('یادداشت رسید ذخیره شد');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    fail(errorMessage(err));
+  } finally {
+    delete form.dataset.busy;
+    setFormBusy(form, false);
+  }
+}
+
+async function handleShareSubmit(form: HTMLFormElement): Promise<void> {
+  const fail = (message: string): void => {
+    haptic('error');
+    setError(form, message);
+  };
+  setError(form, '');
+  const planId = Number(form.dataset.id);
+  const plan = planById(planId);
+  if (!Number.isFinite(planId) || !plan || !canManageShares(plan)) {
+    return fail('فقط مالک طرح می‌تواند لینک دعوت بسازد.');
+  }
+  const memberLabel = fieldValue(form, 'member_label');
+  if (memberLabel.length > 120) return fail('برچسب عضو نمی‌تواند بیشتر از ۱۲۰ کاراکتر باشد.');
+  const ratio = parseSharePercent(fieldValue(form, 'share_ratio'));
+  if (ratio === null) return fail('درصد سهم باید عددی بین ۰ تا ۱۰۰ باشد.');
+  const roleRaw = fieldValue(form, 'role');
+  if (roleRaw !== 'viewer' && roleRaw !== 'editor') return fail('نقش دسترسی معتبر نیست.');
+
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  setFormBusy(form, true);
+  try {
+    const payload: CreatePlanShareInput = {
+      member_label: memberLabel,
+      share_ratio: ratio,
+      role: roleRaw,
+    };
+    const res = await api.createPlanShare(planId, payload);
+    const share = res.share ?? res;
+    haptic('success');
+    if (state.sheet?.kind === 'share' && state.sheet.planId === planId) {
+      setState({
+        shares: [...state.shares.filter((entry) => entry.id !== share.id), share],
+        shareCreated: share,
+        sharesError: '',
+      });
+    }
+    toast('لینک دعوت ساخته شد');
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) return;
     fail(errorMessage(err));
@@ -1242,6 +1589,10 @@ function handleSubmit(event: SubmitEvent): void {
         return handlePlanSubmit(form);
       case 'installment':
         return handleInstallmentSubmit(form);
+      case 'receipt':
+        return handleReceiptSubmit(form);
+      case 'share':
+        return handleShareSubmit(form);
       case 'profile':
         return handleProfileSubmit(form);
       case 'reminders':
@@ -1284,10 +1635,16 @@ function init(): void {
       analyticsSelectedMonth: null,
       simulator: defaultSimulatorForm(),
       sheet: null,
+      shares: [],
+      sharesLoading: false,
+      sharesError: '',
+      shareCreated: null,
+      inviteBusy: false,
       locked: false,
       busy: false,
       expandedPlanId: null,
       editingInstallmentId: null,
+      editingReceiptId: null,
     });
   });
 
@@ -1303,7 +1660,12 @@ function init(): void {
   document.addEventListener('input', handleInput);
   document.addEventListener('submit', (event) => handleSubmit(event as SubmitEvent));
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && state.sheet) setState({ sheet: null });
+    if (event.key !== 'Escape') return;
+    if (state.sheet) {
+      setState(closedSheetPatch());
+    } else if (state.editingReceiptId !== null) {
+      setState({ editingReceiptId: null });
+    }
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') lockIfNeeded();

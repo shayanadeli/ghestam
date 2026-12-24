@@ -12,41 +12,104 @@ import {
 import { esc } from '../dom';
 import { icon } from '../icons';
 import { isBlurred } from '../prefs';
-import { installmentsOf, state } from '../store';
+import {
+  canEditPlan,
+  canManageShares,
+  installmentsOf,
+  planRole,
+  state,
+} from '../store';
 import { jalaliFieldHtml } from '../jalali-field';
+import { receiptIndicator, sharedPlanBanner } from './plan-shared';
 
 function providerLabel(provider: string): string {
   const template = PROVIDER_TEMPLATES[provider as keyof typeof PROVIDER_TEMPLATES];
   return template ? template.label : 'سایر';
 }
 
-function installmentRow(item: Installment): string {
+function installmentRow(item: Installment, canEdit: boolean): string {
   const paid = item.paid_at !== null;
   const overdue = !paid && item.due_date < todayIso();
-  const isEditing = state.editingInstallmentId === item.id;
-  return `
-    <div class="inst-row${paid ? ' is-paid' : ''}${overdue ? ' is-overdue' : ''}">
-      <button
+  const isEditing = canEdit && state.editingInstallmentId === item.id;
+  const isReceiptEditing = canEdit && state.editingReceiptId === item.id;
+  const checkControl = canEdit
+    ? `<button
         class="inst-check${paid ? ' is-paid' : ''}"
         data-action="toggle-paid"
         data-id="${item.id}"
         data-paid="${paid ? '1' : '0'}"
         aria-pressed="${paid ? 'true' : 'false'}"
         aria-label="${paid ? 'برگرداندن به پرداخت‌نشده' : 'ثبت پرداخت'}"
-      >${icon('check')}</button>
+      >${icon('check')}</button>`
+    : `<span class="inst-check${paid ? ' is-paid' : ''} is-static" aria-hidden="true">${icon('check')}</span>`;
+
+  return `
+    <div class="inst-row${paid ? ' is-paid' : ''}${overdue ? ' is-overdue' : ''}">
+      ${checkControl}
       <div class="inst-main">
-        <span class="inst-date">${esc(formatJalaliDate(item.due_date, 'long'))}</span>
-        <span class="inst-amount mono">${esc(money(item.amount))}</span>
+        <div class="inst-main-top">
+          <span class="inst-date">${esc(formatJalaliDate(item.due_date, 'long'))}</span>
+          <span class="inst-amount mono">${esc(money(item.amount))}</span>
+        </div>
+        ${receiptIndicator(item)}
       </div>
-      <button
-        class="icon-btn icon-btn--plain"
-        data-action="${isEditing ? 'close-inst-edit' : 'edit-inst'}"
-        data-id="${item.id}"
-        aria-label="ویرایش قسط"
-        title="ویرایش قسط"
-      >${icon(isEditing ? 'x' : 'pencil')}</button>
+      ${
+        canEdit
+          ? `<button
+              class="icon-btn icon-btn--plain"
+              data-action="edit-receipt"
+              data-id="${item.id}"
+              aria-label="ثبت یا ویرایش یادداشت رسید"
+              title="یادداشت رسید"
+            >${icon('receipt')}</button>
+            <button
+              class="icon-btn icon-btn--plain"
+              data-action="${isEditing ? 'close-inst-edit' : 'edit-inst'}"
+              data-id="${item.id}"
+              aria-label="ویرایش قسط"
+              title="ویرایش قسط"
+            >${icon(isEditing ? 'x' : 'pencil')}</button>`
+          : ''
+      }
     </div>
+    ${isReceiptEditing ? receiptEditor(item) : ''}
     ${isEditing ? installmentEditor(item) : ''}`;
+}
+
+function receiptEditor(item: Installment): string {
+  const hasReceipt =
+    item.has_receipt === true || (item.receipt_file_id !== null && item.receipt_file_id !== undefined);
+  return `
+    <form class="inst-edit receipt-edit" data-form="receipt" data-id="${item.id}" novalidate>
+      <div class="field">
+        <label class="label" for="inst-receipt-${item.id}">یادداشت رسید / کد پیگیری</label>
+        <input
+          class="input"
+          id="inst-receipt-${item.id}"
+          name="receipt_note"
+          value="${esc(item.receipt_note)}"
+          maxlength="500"
+          dir="auto"
+          placeholder="مثلاً کد پیگیری یا شماره مرجع"
+          autocomplete="off"
+        />
+        <span class="hint">
+          ${
+            hasReceipt
+              ? 'رسید تصویری تلگرام برای این قسط پیوست شده است.'
+              : 'برای پیوست عکس رسید، عکس را در ربات تلگرام ارسال کنید.'
+          }
+          خالی گذاشتن و ذخیره، یادداشت رسید را پاک می‌کند.
+        </span>
+      </div>
+      <p class="error-text hidden" data-error></p>
+      <div class="row" style="margin-top:10px">
+        <button type="submit" class="btn btn-primary btn-sm">ذخیره رسید</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="close-receipt-edit" data-id="${item.id}">
+          انصراف
+        </button>
+      </div>
+    </form>`;
 }
 
 function installmentEditor(item: Installment): string {
@@ -104,6 +167,41 @@ function planCard(plan: Plan): string {
   const isCheck = plan.plan_type === 'check';
   const isSingle = plan.plan_type === 'single';
   const showExtra = isCheck || isSingle || Boolean(plan.sayadi_id || plan.recipient_name);
+  const role = planRole(plan);
+  const canEdit = canEditPlan(plan);
+  const isOwner = canManageShares(plan);
+  const isEditor = role === 'editor';
+
+  const actions: string[] = [];
+  if (canEdit) {
+    actions.push(`
+      <button class="btn btn-sm" data-action="open-edit" data-id="${plan.id}">
+        ${icon('pencil')} ویرایش
+      </button>`);
+  }
+  if (canEdit) {
+    actions.push(`
+      <button class="btn btn-sm" data-action="archive-plan" data-id="${plan.id}" data-archived="${plan.archived ? '1' : '0'}">
+        ${icon(plan.archived ? 'restore' : 'archive')} ${plan.archived ? 'بازگردانی' : 'بایگانی'}
+      </button>`);
+  }
+  if (isOwner) {
+    actions.push(`
+      <button class="btn btn-sm" data-action="open-share" data-id="${plan.id}">
+        ${icon('link')} اشتراک‌گذاری
+      </button>`);
+  } else if (isEditor) {
+    actions.push(`
+      <button class="btn btn-sm" data-action="open-share" data-id="${plan.id}">
+        ${icon('user')} اعضای طرح
+      </button>`);
+  }
+  if (isOwner) {
+    actions.push(`
+      <button class="btn btn-sm btn-danger" data-action="delete-plan" data-id="${plan.id}">
+        ${icon('trash')} حذف
+      </button>`);
+  }
 
   return `
     <article class="plan-card" data-plan-id="${plan.id}">
@@ -123,19 +221,25 @@ function planCard(plan: Plan): string {
             }
           </div>
         </div>
-        <button
-          class="icon-btn icon-btn--plain"
-          data-action="open-edit"
-          data-id="${plan.id}"
-          aria-label="ویرایش طرح"
-          title="ویرایش طرح"
-        >${icon('pencil')}</button>
+        ${
+          canEdit
+            ? `<button
+                class="icon-btn icon-btn--plain"
+                data-action="open-edit"
+                data-id="${plan.id}"
+                aria-label="ویرایش طرح"
+                title="ویرایش طرح"
+              >${icon('pencil')}</button>`
+            : ''
+        }
       </div>
 
       <div class="plan-figures">
         <span>مانده: <strong class="mono">${esc(money(remainingAmount))}</strong></span>
         <span class="tiny">${faNum(paidItems.length)} از ${faNum(items.length)} قسط</span>
       </div>
+
+      ${sharedPlanBanner(plan, remainingAmount)}
 
       <div class="plan-progress">
         <div class="plan-progress-head">
@@ -205,23 +309,13 @@ function planCard(plan: Plan): string {
         expanded
           ? `<div class="inst-list">${
               items.length > 0
-                ? items.map(installmentRow).join('')
+                ? items.map((item) => installmentRow(item, canEdit)).join('')
                 : '<div class="empty">قسطی برای این طرح ثبت نشده است.</div>'
             }</div>`
           : ''
       }
 
-      <div class="plan-actions">
-        <button class="btn btn-sm" data-action="open-edit" data-id="${plan.id}">
-          ${icon('pencil')} ویرایش
-        </button>
-        <button class="btn btn-sm" data-action="archive-plan" data-id="${plan.id}" data-archived="${plan.archived ? '1' : '0'}">
-          ${icon(plan.archived ? 'restore' : 'archive')} ${plan.archived ? 'بازگردانی' : 'بایگانی'}
-        </button>
-        <button class="btn btn-sm btn-danger" data-action="delete-plan" data-id="${plan.id}">
-          ${icon('trash')} حذف
-        </button>
-      </div>
+      ${actions.length > 0 ? `<div class="plan-actions">${actions.join('')}</div>` : ''}
     </article>`;
 }
 

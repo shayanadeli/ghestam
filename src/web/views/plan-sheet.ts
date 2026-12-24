@@ -5,14 +5,15 @@
  * payment_info) and shows the rest as read-only summary.
  */
 
-import type { Plan, PlanType } from '../../shared/types';
+import type { Plan, PlanShare, PlanType } from '../../shared/types';
 import { PROVIDER_LIST } from '../../shared/persian';
 import { formatJalaliDate } from '../../shared/jalali';
 import { PLAN_TYPE_LABELS, faNum, money, todayIso } from '../format';
 import { esc } from '../dom';
 import { icon } from '../icons';
-import { planById, state } from '../store';
+import { canManageShares, planById, planRole, state } from '../store';
 import { jalaliFieldHtml } from '../jalali-field';
+import { ratioPercentLabel, shareInviteLink, shareRoleBadge } from './plan-shared';
 
 const PLAN_TYPES: PlanType[] = ['installment', 'check', 'single'];
 
@@ -203,11 +204,209 @@ function editSheet(plan: Plan): string {
     </div>`;
 }
 
+function shareItemHtml(plan: Plan, share: PlanShare, isOwner: boolean): string {
+  const claimed = share.member_user_id !== null;
+  const label = share.member_label.trim();
+  const memberName = share.member_name?.trim() ?? '';
+  const displayName = claimed ? memberName || label || 'عضو' : label || 'دعوت‌شده';
+  const link = isOwner && !claimed ? shareInviteLink(share) : '';
+  return `
+    <div class="share-item">
+      <div class="share-item-main">
+        <div class="share-item-title">
+          <strong class="share-item-name">${esc(displayName)}</strong>
+          ${shareRoleBadge(share.role)}
+          <span class="badge">${esc(ratioPercentLabel(share.share_ratio))}</span>
+        </div>
+        <div class="share-item-meta">
+          ${
+            claimed
+              ? '<span class="badge badge--success">عضو شده</span>'
+              : '<span class="badge badge--warning">در انتظار عضویت</span>'
+          }
+          ${
+            claimed && label && memberName && label !== memberName
+              ? `<span class="tiny">برچسب: ${esc(label)}</span>`
+              : ''
+          }
+        </div>
+      </div>
+      ${
+        link || isOwner
+          ? `<div class="share-item-actions">
+              ${
+                link
+                  ? `<button type="button" class="copy-mini" data-action="copy" data-copy="${esc(link)}" data-copy-kind="invite">
+                      ${icon('copy')} کپی لینک
+                    </button>`
+                  : ''
+              }
+              ${
+                isOwner
+                  ? `<button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      data-action="revoke-share"
+                      data-id="${share.id}"
+                      data-plan-id="${plan.id}"
+                    >${icon('trash')} لغو اشتراک</button>`
+                  : ''
+              }
+            </div>`
+          : ''
+      }
+    </div>`;
+}
+
+function shareSheet(plan: Plan): string {
+  const role = planRole(plan);
+  if (role !== 'owner' && role !== 'editor') return '';
+  const isOwner = canManageShares(plan);
+  const created = isOwner ? state.shareCreated : null;
+  const createdLink = created ? shareInviteLink(created) : '';
+
+  const ownerForm = isOwner
+    ? `
+      <form class="share-form" data-form="share" data-id="${plan.id}" novalidate>
+        <div class="form-grid">
+          <div class="field field--full">
+            <label class="label" for="share-label">برچسب عضو</label>
+            <input
+              class="input"
+              id="share-label"
+              name="member_label"
+              maxlength="120"
+              dir="auto"
+              placeholder="مثلاً همسر یا برادر"
+              autocomplete="off"
+            />
+          </div>
+          <div class="field">
+            <label class="label" for="share-percent">سهم عضو (درصد)</label>
+            <input
+              class="input mono"
+              id="share-percent"
+              name="share_ratio"
+              inputmode="decimal"
+              value="۵۰"
+              placeholder="۵۰"
+              autocomplete="off"
+            />
+          </div>
+          <div class="field">
+            <label class="label" for="share-role">نقش دسترسی</label>
+            <select class="select" id="share-role" name="role">
+              <option value="viewer" selected>مشاهده‌گر</option>
+              <option value="editor">ویرایشگر</option>
+            </select>
+          </div>
+        </div>
+        <p class="hint" style="margin-bottom:10px">
+          مشاهده‌گر فقط می‌تواند طرح را ببیند؛ ویرایشگر می‌تواند طرح و اقساط را ویرایش کند اما نمی‌تواند طرح را حذف یا عضو اضافه کند.
+        </p>
+        <p class="error-text hidden" data-error role="alert"></p>
+        <div class="row" style="margin-top:10px">
+          <button type="submit" class="btn btn-primary btn-sm">${icon('link')} ساخت لینک دعوت</button>
+        </div>
+      </form>`
+    : '';
+
+  const createdBox = created
+    ? `<div class="share-created" aria-live="polite">
+        <div class="row-between" style="flex-wrap:wrap">
+          <span class="badge badge--success">لینک دعوت ساخته شد</span>
+          <span class="tiny">${
+            created.member_label.trim()
+              ? `برای ${esc(created.member_label.trim())}`
+              : 'این لینک را برای عضو موردنظر بفرستید'
+          }</span>
+        </div>
+        ${
+          createdLink
+            ? `<div class="link-box">
+                <input
+                  class="input mono"
+                  dir="ltr"
+                  readonly
+                  value="${esc(createdLink)}"
+                  aria-label="لینک دعوت"
+                />
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  data-action="copy"
+                  data-copy="${esc(createdLink)}"
+                  data-copy-kind="invite"
+                >${icon('copy')} کپی لینک دعوت</button>
+              </div>`
+            : ''
+        }
+        <p class="hint">لینک دعوت محرمانه است و فقط یک بار قابل استفاده است؛ آن را فقط به عضو موردنظر بدهید.</p>
+      </div>`
+    : '';
+
+  let listBody: string;
+  if (state.sharesLoading) {
+    listBody = '<div class="empty" style="padding:16px">در حال دریافت اعضا…</div>';
+  } else if (state.sharesError) {
+    listBody = `
+      <div class="empty" style="padding:16px">
+        <strong>دریافت اعضا انجام نشد</strong>
+        ${esc(state.sharesError)}
+        <div style="margin-top:10px">
+          <button type="button" class="btn btn-sm" data-action="retry-shares" data-id="${plan.id}">
+            ${icon('refresh')} تلاش دوباره
+          </button>
+        </div>
+      </div>`;
+  } else if (state.shares.length === 0) {
+    listBody = `<div class="empty" style="padding:16px">${
+      isOwner ? 'هنوز لینک دعوتی ساخته نشده است.' : 'هنوز عضو دیگری به این طرح اضافه نشده است.'
+    }</div>`;
+  } else {
+    listBody = `<div class="share-list">${state.shares
+      .map((share) => shareItemHtml(plan, share, isOwner))
+      .join('')}</div>`;
+  }
+
+  return `
+    <div class="sheet-backdrop">
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+        <div class="sheet-head">
+          <div>
+            <h2 class="sheet-title" id="sheet-title">${isOwner ? 'اشتراک‌گذاری طرح' : 'اعضای طرح'}</h2>
+            <div class="tiny">${esc(plan.title)}</div>
+          </div>
+          <button type="button" class="icon-btn icon-btn--plain" data-action="close-sheet" aria-label="بستن">${icon('x')}</button>
+        </div>
+        <div class="sheet-body stack-sm">
+          ${ownerForm}
+          ${createdBox}
+          <div class="row-between">
+            <strong class="section-title" style="font-size:13px">${isOwner ? 'اعضای فعلی' : 'فهرست اعضا'}</strong>
+            ${isOwner ? '' : '<span class="badge">فقط‌خواندنی</span>'}
+          </div>
+          ${listBody}
+          ${
+            isOwner
+              ? '<p class="hint">با لغو اشتراک، دسترسی عضو فوراً قطع می‌شود و لینک دعوت او از کار می‌افتد.</p>'
+              : '<p class="hint">فقط مالک طرح می‌تواند عضو جدید اضافه یا اشتراک را لغو کند.</p>'
+          }
+        </div>
+        <div class="sheet-foot">
+          <button type="button" class="btn btn-ghost grow" data-action="close-sheet">بستن</button>
+        </div>
+      </div>
+    </div>`;
+}
+
 export function planSheetView(): string {
   if (!state.sheet) return '';
   if (state.sheet.kind === 'create') return createSheet();
   const plan = planById(state.sheet.planId);
-  return plan ? editSheet(plan) : '';
+  if (!plan) return '';
+  if (state.sheet.kind === 'share') return shareSheet(plan);
+  return editSheet(plan);
 }
 
 /** Shows/hides per-plan-type fields inside the plan form. */

@@ -9,6 +9,7 @@ import type {
   ApiErrorBody,
   Installment,
   Plan,
+  PlanShare,
   PlanType,
   User,
 } from '../shared/types';
@@ -128,6 +129,27 @@ export interface UpdateInstallmentInput {
   due_date?: string;
   paid?: boolean;
   receipt_note?: string;
+  receipt_file_id?: string | null;
+}
+
+export interface CreatePlanShareInput {
+  member_label?: string;
+  share_ratio: number;
+  role: 'viewer' | 'editor';
+}
+
+export interface CreatePlanShareResult extends PlanShare {
+  share: PlanShare;
+}
+
+export interface PlanSharesPayload {
+  shares: PlanShare[];
+}
+
+export interface AcceptPlanShareResult {
+  share: PlanShare;
+  plan: Plan;
+  already_member: boolean;
 }
 
 export interface UpdateSettingsInput {
@@ -168,6 +190,22 @@ export const api = {
 
   updateInstallment(id: number, input: UpdateInstallmentInput): Promise<InstallmentPatchResult> {
     return request(`/api/installments/${id}`, { method: 'PATCH', body: input });
+  },
+
+  getPlanShares(planId: number): Promise<PlanSharesPayload> {
+    return request(`/api/plans/${planId}/shares`);
+  },
+
+  createPlanShare(planId: number, payload: CreatePlanShareInput): Promise<CreatePlanShareResult> {
+    return request(`/api/plans/${planId}/shares`, { method: 'POST', body: payload });
+  },
+
+  deletePlanShare(planId: number, shareId: number): Promise<{ ok: boolean }> {
+    return request(`/api/plans/${planId}/shares/${shareId}`, { method: 'DELETE' });
+  },
+
+  acceptPlanShare(token: string): Promise<AcceptPlanShareResult> {
+    return request(`/api/shares/${encodeURIComponent(token)}/accept`, { method: 'POST', body: {} });
   },
 
   updateSettings(input: UpdateSettingsInput): Promise<{ user: User }> {
