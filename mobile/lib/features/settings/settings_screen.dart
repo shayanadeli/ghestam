@@ -11,6 +11,7 @@ import '../../core/theme/palettes.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../data/models/user.dart';
 import '../auth/auth_controller.dart';
+import '../legal/legal_sheet.dart';
 import 'settings_controller.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -163,9 +164,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(
-          login ? 'ساخت لینک ورود جدید' : 'ساخت لینک تقویم جدید',
-        ),
+        title: Text(login ? 'ساخت لینک ورود جدید' : 'ساخت لینک تقویم جدید'),
         content: Text(
           login
               ? 'با ساخت لینک ورود جدید، لینک دائمی قبلی بلافاصله از کار می‌افتد و برای ورود در دستگاه‌های دیگر باید از لینک جدید استفاده کنید. ادامه می‌دهید؟'
@@ -245,6 +244,89 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _copySupportHandle() async {
+    await Clipboard.setData(
+      const ClipboardData(text: ApiConfig.supportTelegram),
+    );
+    _showMessage('شناسه پشتیبانی کپی شد.');
+  }
+
+  Future<void> _openDeleteDataInfo() async {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('درخواست حذف کامل داده‌ها'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'برای حذف کامل اطلاعات خود این مراحل را انجام دهید:',
+                style: theme.textTheme.bodySmall?.copyWith(height: 1.7),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '۱. در همین صفحه از حساب کاربری خارج شوید تا اطلاعات محلی و نشست فعلی روی دستگاه پاک شود.\n\n'
+                '۲. شناسه پشتیبانی تلگرام را کپی کنید و از طریق ربات قسطم پیام دهید.\n\n'
+                '۳. عبارت «حذف کامل داده‌ها» را همراه با نام نمایشی یا شناسه حساب خود ارسال کنید.',
+                style: theme.textTheme.bodySmall?.copyWith(height: 1.8),
+              ),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'پشتیبانی تلگرام',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurface.withValues(alpha: 0.65),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          const SelectableText(
+                            ApiConfig.supportTelegram,
+                            textDirection: TextDirection.ltr,
+                            textAlign: TextAlign.left,
+                            style: TextStyle(fontFamily: 'monospace'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'کپی شناسه پشتیبانی',
+                      onPressed: _copySupportHandle,
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('بستن'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _confirmLogout() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -322,8 +404,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             Text(
                               'حساب کاربری متصل به تلگرام',
                               style: theme.textTheme.bodySmall?.copyWith(
-                                color:
-                                    scheme.onSurface.withValues(alpha: 0.65),
+                                color: scheme.onSurface.withValues(alpha: 0.65),
                               ),
                             ),
                           ],
@@ -344,9 +425,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   controller: _nameController,
                   enabled: !busy,
                   textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'نام نمایشی',
-                  ),
+                  decoration: const InputDecoration(labelText: 'نام نمایشی'),
                 ),
                 const SizedBox(height: 12),
                 TextField(
@@ -356,8 +435,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   decoration: const InputDecoration(
                     labelText: 'درآمد ماهانه (تومان)',
                     hintText: 'مثلاً ۲۵٬۰۰۰٬۰۰۰',
-                    helperText:
-                        'خالی بگذارید تا درآمد ماهانه‌ای ثبت نشود.',
+                    helperText: 'خالی بگذارید تا درآمد ماهانه‌ای ثبت نشود.',
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -474,8 +552,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   decoration: const InputDecoration(
                     labelText: 'روزهای یادآوری',
                     hintText: '۳، ۱، ۰',
-                    helperText:
-                        'چند روز پیش از سررسید یادآوری شود؟ عددها را با ویرگول جدا کنید (۰ تا ۳۰).',
+                    helperText: 'چند روز پیش از سررسید یادآوری شود؟ عددها را با ویرگول جدا کنید (۰ تا ۳۰).',
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -509,11 +586,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('خلاصه هفتگی'),
-                  subtitle: const Text('گزارش هفتگی اقساط و پرداخت‌ها در تلگرام'),
+                  subtitle: const Text(
+                    'گزارش هفتگی اقساط و پرداخت‌ها در تلگرام',
+                  ),
                   value: user?.weeklySummary ?? true,
-                  onChanged: busy || user == null
-                      ? null
-                      : _toggleWeeklySummary,
+                  onChanged: busy || user == null ? null : _toggleWeeklySummary,
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -555,9 +632,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Row(
                   children: [
                     Icon(
-                      pinEnabled
-                          ? Icons.lock_rounded
-                          : Icons.lock_open_rounded,
+                      pinEnabled ? Icons.lock_rounded : Icons.lock_open_rounded,
                       size: 20,
                       color: pinEnabled ? scheme.primary : scheme.outline,
                     ),
@@ -640,12 +715,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 14),
                 _LinkSection(
                   title: 'لینک فید تقویم (ICS)',
-                  description:
-                      'این لینک را در تقویم گوگل یا اپلیکیشن تقویم خود اضافه کنید تا سررسیدها نمایش داده شوند.',
+                  description: 'این لینک را در تقویم گوگل یا اپلیکیشن تقویم خود اضافه کنید تا سررسیدها نمایش داده شوند.',
                   url: icsUrl,
-                  maskedUrl: icsToken.isEmpty
-                      ? ''
-                      : '$origin/ics/${'•' * 12}',
+                  maskedUrl: icsToken.isEmpty ? '' : '$origin/ics/${'•' * 12}',
                   revealed: _revealIcs,
                   enabled: !busy,
                   onToggleReveal: () =>
@@ -658,25 +730,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const Divider(height: 28),
                 _LinkSection(
                   title: 'لینک ورود دائمی',
-                  description:
-                      'با باز کردن این لینک در مرورگر، بدون تلگرام هم وارد حساب خود می‌شوید.',
+                  description: 'با باز کردن این لینک در مرورگر، بدون تلگرام هم وارد حساب خود می‌شوید.',
                   url: loginUrl,
-                  maskedUrl: loginToken.isEmpty
-                      ? ''
-                      : '$origin/u/${'•' * 12}',
+                  maskedUrl: loginToken.isEmpty ? '' : '$origin/u/${'•' * 12}',
                   revealed: _revealLogin,
                   enabled: !busy,
                   onToggleReveal: () =>
                       setState(() => _revealLogin = !_revealLogin),
                   onCopy: () => _copyLink(loginUrl),
                   onRegenerate: () => _confirmRegenerate(login: true),
-                  regenerateLabel:
-                      loginUrl.isEmpty ? 'ساخت لینک ورود' : 'ساخت لینک جدید',
-                  emptyHint:
-                      'لینک ورود دائمی هنوز ساخته نشده است. با دکمه زیر آن را بسازید یا یک بار از ربات تلگرام وارد شوید.',
+                  regenerateLabel: loginUrl.isEmpty
+                      ? 'ساخت لینک ورود'
+                      : 'ساخت لینک جدید',
+                  emptyHint: 'لینک ورود دائمی هنوز ساخته نشده است. با دکمه زیر آن را بسازید یا یک بار از ربات تلگرام وارد شوید.',
                 ),
               ],
             ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline_rounded, color: scheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'درباره قسطم، حریم خصوصی و پشتیبانی',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.privacy_tip_outlined,
+                  color: scheme.primary,
+                ),
+                title: const Text('حریم خصوصی'),
+                subtitle: const Text(
+                  'داده‌های ذخیره‌شده، عدم ردیابی و حذف داده‌ها',
+                ),
+                trailing: const Icon(Icons.chevron_left_rounded),
+                onTap: () => showLegalSheet(
+                  context,
+                  initialSection: LegalSection.privacy,
+                ),
+              ),
+              ListTile(
+                leading: Icon(Icons.gavel_rounded, color: scheme.primary),
+                title: const Text('قوانین و سلب مسئولیت مالی'),
+                subtitle: const Text(
+                  'عدم وابستگی رسمی به بانک مرکزی و سامانه صیاد',
+                ),
+                trailing: const Icon(Icons.chevron_left_rounded),
+                onTap: () =>
+                    showLegalSheet(context, initialSection: LegalSection.terms),
+              ),
+              ListTile(
+                leading: Icon(Icons.delete_sweep_outlined, color: scheme.error),
+                title: const Text('درخواست حذف کامل داده‌ها'),
+                subtitle: Text(
+                  'راهنمای گام‌به‌گام و پشتیبانی ${ApiConfig.supportTelegram}',
+                ),
+                trailing: const Icon(Icons.chevron_left_rounded),
+                onTap: _openDeleteDataInfo,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: Icon(
+                  Icons.smartphone_rounded,
+                  color: scheme.onSurface.withValues(alpha: 0.65),
+                ),
+                title: const Text('نسخه برنامه'),
+                trailing: Text(
+                  toPersianDigits(ApiConfig.appVersion),
+                  textDirection: TextDirection.ltr,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurface.withValues(alpha: 0.7),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 16),
@@ -695,14 +838,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             subtitle: const Text('لغو نشست فعلی و پاک‌سازی اطلاعات محلی'),
             onTap: auth.busy ? null : _confirmLogout,
-          ),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          'نسخه ۱.۰.۰ — مرحله M2',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: scheme.onSurface.withValues(alpha: 0.5),
           ),
         ),
       ],
@@ -954,7 +1089,9 @@ class _PinSheetState extends State<_PinSheet> {
               children: [
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(false),
                     child: const Text('انصراف'),
                   ),
                 ),
@@ -1068,7 +1205,9 @@ class _RemovePinSheetState extends State<_RemovePinSheet> {
               children: [
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(false),
                     child: const Text('انصراف'),
                   ),
                 ),
@@ -1120,8 +1259,9 @@ class _PinTextField extends StatelessWidget {
       enableSuggestions: false,
       autocorrect: false,
       keyboardType: TextInputType.number,
-      textInputAction:
-          onSubmitted == null ? TextInputAction.next : TextInputAction.done,
+      textInputAction: onSubmitted == null
+          ? TextInputAction.next
+          : TextInputAction.done,
       inputFormatters: [LengthLimitingTextInputFormatter(8)],
       onSubmitted: onSubmitted == null ? null : (_) => onSubmitted!(),
       decoration: InputDecoration(labelText: label),
@@ -1145,10 +1285,8 @@ class _PinErrorBox extends StatelessWidget {
       ),
       child: Text(
         message,
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: scheme.onErrorContainer,
-              height: 1.6,
-            ),
+        style: Theme.of(context).textTheme.bodySmall
+            ?.copyWith(color: scheme.onErrorContainer, height: 1.6),
       ),
     );
   }

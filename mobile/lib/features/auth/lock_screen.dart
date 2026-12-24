@@ -236,22 +236,27 @@ class _PinKey extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return SizedBox(
-      height: 54,
-      child: Material(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: 'رقم $label',
+      child: SizedBox(
+        height: 54,
+        child: Material(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
           borderRadius: BorderRadius.circular(14),
-          onTap: enabled ? onTap : null,
-          child: Center(
-            child: Text(
-              label,
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: enabled
-                    ? scheme.onSurface
-                    : scheme.onSurface.withValues(alpha: 0.35),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: enabled ? onTap : null,
+            child: Center(
+              child: Text(
+                label,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: enabled
+                      ? scheme.onSurface
+                      : scheme.onSurface.withValues(alpha: 0.35),
+                ),
               ),
             ),
           ),
@@ -276,21 +281,26 @@ class _PinActionKey extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return SizedBox(
-      height: 54,
-      child: Material(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      child: SizedBox(
+        height: 54,
+        child: Material(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
           borderRadius: BorderRadius.circular(14),
-          onTap: enabled ? onTap : null,
-          child: Center(
-            child: Text(
-              label,
-              style: theme.textTheme.labelLarge?.copyWith(
-                color: enabled
-                    ? scheme.onSurface.withValues(alpha: 0.75)
-                    : scheme.onSurface.withValues(alpha: 0.3),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: enabled ? onTap : null,
+            child: Center(
+              child: Text(
+                label,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: enabled
+                      ? scheme.onSurface.withValues(alpha: 0.75)
+                      : scheme.onSurface.withValues(alpha: 0.3),
+                ),
               ),
             ),
           ),
@@ -317,22 +327,27 @@ class _PinIconKey extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return SizedBox(
-      height: 54,
-      child: Tooltip(
-        message: tooltip,
-        child: Material(
-          color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(14),
-          child: InkWell(
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: tooltip,
+      child: SizedBox(
+        height: 54,
+        child: Tooltip(
+          message: tooltip,
+          child: Material(
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
             borderRadius: BorderRadius.circular(14),
-            onTap: enabled ? onTap : null,
-            child: Center(
-              child: Icon(
-                icon,
-                color: enabled
-                    ? scheme.onSurface.withValues(alpha: 0.75)
-                    : scheme.onSurface.withValues(alpha: 0.3),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: enabled ? onTap : null,
+              child: Center(
+                child: Icon(
+                  icon,
+                  color: enabled
+                      ? scheme.onSurface.withValues(alpha: 0.75)
+                      : scheme.onSurface.withValues(alpha: 0.3),
+                ),
               ),
             ),
           ),

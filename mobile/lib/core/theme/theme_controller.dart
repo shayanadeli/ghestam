@@ -6,9 +6,9 @@ import 'palettes.dart';
 /// Holds palette, color mode and Quick Blur state; persists non-secret prefs.
 class ThemeController extends ChangeNotifier {
   ThemeController(this._prefs)
-      : _paletteId = AppPaletteId.fromApi(_prefs.themeId),
-        _colorMode = AppColorMode.fromApi(_prefs.colorModeId),
-        _quickBlur = _prefs.quickBlur;
+    : _paletteId = AppPaletteId.fromApi(_prefs.themeId),
+      _colorMode = AppColorMode.fromApi(_prefs.colorModeId),
+      _quickBlur = _prefs.quickBlur;
 
   final PrefsStore _prefs;
 
@@ -22,10 +22,10 @@ class ThemeController extends ChangeNotifier {
   PaletteInfo get palette => paletteFor(_paletteId);
 
   ThemeMode get themeMode => switch (_colorMode) {
-        AppColorMode.light => ThemeMode.light,
-        AppColorMode.dark => ThemeMode.dark,
-        AppColorMode.auto => ThemeMode.system,
-      };
+    AppColorMode.light => ThemeMode.light,
+    AppColorMode.dark => ThemeMode.dark,
+    AppColorMode.auto => ThemeMode.system,
+  };
 
   ThemeData get lightTheme => buildAppTheme(palette, Brightness.light);
 
@@ -52,7 +52,10 @@ class ThemeController extends ChangeNotifier {
   }
 
   /// Applies server-side settings from `GET /api/me` / token response.
-  Future<void> applyFromUser({required String? theme, required String? colorMode}) async {
+  Future<void> applyFromUser({
+    required String? theme,
+    required String? colorMode,
+  }) async {
     await setPalette(AppPaletteId.fromApi(theme));
     await setColorMode(AppColorMode.fromApi(colorMode));
   }
@@ -69,18 +72,15 @@ ThemeData buildAppTheme(PaletteInfo palette, Brightness brightness) {
   final isDark = brightness == Brightness.dark;
   final background = isDark ? palette.darkBg : palette.lightBg;
   final primary = isDark ? palette.darkPrimary : palette.lightPrimary;
-  final onSurface =
-      isDark ? const Color(0xFFE8E6E1) : const Color(0xFF1F2328);
+  final onSurface = isDark ? appDarkOnSurface : appLightOnSurface;
 
-  final scheme = ColorScheme.fromSeed(
-    seedColor: primary,
-    brightness: brightness,
-  ).copyWith(
-    primary: primary,
-    onPrimary: isDark ? const Color(0xFF12161D) : Colors.white,
-    surface: background,
-    onSurface: onSurface,
-  );
+  final scheme =
+      ColorScheme.fromSeed(seedColor: primary, brightness: brightness).copyWith(
+        primary: primary,
+        onPrimary: isDark ? appDarkOnPrimary : appLightOnPrimary,
+        surface: background,
+        onSurface: onSurface,
+      );
 
   return ThemeData(
     useMaterial3: true,
@@ -98,9 +98,7 @@ ThemeData buildAppTheme(PaletteInfo palette, Brightness brightness) {
     cardTheme: CardThemeData(
       elevation: 0,
       color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       margin: EdgeInsets.zero,
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -123,9 +121,7 @@ ThemeData buildAppTheme(PaletteInfo palette, Brightness brightness) {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         minimumSize: const Size.fromHeight(50),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         textStyle: const TextStyle(
           fontFamily: 'Vazirmatn',
           fontWeight: FontWeight.w700,

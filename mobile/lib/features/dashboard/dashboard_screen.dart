@@ -39,24 +39,26 @@ class DashboardScreen extends StatelessWidget {
     final scheme = theme.colorScheme;
     final controller = context.watch<PlansController>();
     final analyticsController = context.watch<AnalyticsController>();
-    final quickBlur =
-        context.select<ThemeController, bool>((c) => c.quickBlur);
-    final userName =
-        context.select<AuthController, String?>((c) => c.user?.name);
+    final quickBlur = context.select<ThemeController, bool>((c) => c.quickBlur);
+    final userName = context.select<AuthController, String?>(
+      (c) => c.user?.name,
+    );
     final todayIso = tehranTodayIso();
     final unpaid = controller.unpaidUpcoming;
     final progressPercent = (controller.paidProgress * 100).round();
     final initialLoading = controller.loading && !controller.hasLoaded;
-    final freedom =
-        initialLoading ? null : analyticsController.analytics?.freedom;
+    final freedom = initialLoading
+        ? null
+        : analyticsController.analytics?.freedom;
 
     Widget upcomingCard(Installment installment) {
       final plan = controller.planById(installment.planId);
       return _UpcomingInstallmentCard(
         installment: installment,
         plan: plan,
-        planRemainingAmount:
-            plan == null ? 0 : controller.remainingAmountForPlan(plan),
+        planRemainingAmount: plan == null
+            ? 0
+            : controller.remainingAmountForPlan(plan),
         quickBlur: quickBlur,
         todayIso: todayIso,
         canEdit: controller.canEditInstallment(installment),
@@ -171,8 +173,8 @@ class DashboardScreen extends StatelessWidget {
                     child: LinearProgressIndicator(
                       value: controller.paidProgress,
                       minHeight: 8,
-                      backgroundColor:
-                          scheme.surfaceContainerHighest.withValues(alpha: 0.8),
+                      backgroundColor: scheme.surfaceContainerHighest
+                          .withValues(alpha: 0.8),
                     ),
                   ),
                 ],
@@ -185,10 +187,7 @@ class DashboardScreen extends StatelessWidget {
             const SizedBox(height: 12),
             Card(
               child: ListTile(
-                leading: Icon(
-                  Icons.error_outline_rounded,
-                  color: scheme.error,
-                ),
+                leading: Icon(Icons.error_outline_rounded, color: scheme.error),
                 title: Text(
                   controller.errorMessage!,
                   style: theme.textTheme.bodySmall?.copyWith(height: 1.6),
@@ -245,7 +244,11 @@ class DashboardScreen extends StatelessWidget {
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   children: [
-                    Icon(Icons.cloud_off_rounded, size: 40, color: scheme.primary),
+                    Icon(
+                      Icons.cloud_off_rounded,
+                      size: 40,
+                      color: scheme.primary,
+                    ),
                     const SizedBox(height: 10),
                     Text(
                       controller.errorMessage!,
@@ -547,12 +550,13 @@ class _UpcomingInstallmentCard extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: overdue
-            ? BorderSide(color: scheme.error.withValues(alpha: 0.55), width: 1.2)
+            ? BorderSide(
+                color: scheme.error.withValues(alpha: 0.55),
+                width: 1.2,
+              )
             : BorderSide.none,
       ),
-      color: overdue
-          ? scheme.errorContainer.withValues(alpha: 0.22)
-          : null,
+      color: overdue ? scheme.errorContainer.withValues(alpha: 0.22) : null,
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
         onTap: onOpenPlan,
@@ -564,6 +568,7 @@ class _UpcomingInstallmentCard extends StatelessWidget {
               Checkbox(
                 value: false,
                 onChanged: canEdit ? (_) => onMarkPaid() : null,
+                semanticLabel: 'ثبت پرداخت قسط ${installment.planTitle}',
                 visualDensity: VisualDensity.compact,
               ),
               const SizedBox(width: 4),
@@ -620,8 +625,9 @@ class _UpcomingInstallmentCard extends StatelessWidget {
                             color: overdue
                                 ? scheme.error
                                 : scheme.onSurface.withValues(alpha: 0.7),
-                            fontWeight:
-                                overdue ? FontWeight.w600 : FontWeight.w400,
+                            fontWeight: overdue
+                                ? FontWeight.w600
+                                : FontWeight.w400,
                           ),
                         ),
                       ],

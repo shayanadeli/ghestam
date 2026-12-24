@@ -8,4 +8,14 @@ class ApiConfig {
     'API_BASE_URL',
     defaultValue: 'https://ghestam.wandering-queen-6be1.workers.dev',
   );
+
+  /// Canonical in-app legal document URLs.
+  static const String privacyPolicyUrl = '$baseUrl/privacy';
+  static const String termsUrl = '$baseUrl/terms';
+
+  /// Canonical Telegram support handle.
+  static const String supportTelegram = '@ghestmbot';
+
+  /// User-visible app version (keep in sync with pubspec.yaml).
+  static const String appVersion = '1.0.0';
 }

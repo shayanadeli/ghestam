@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/repositories/auth_repository.dart';
+import '../legal/legal_sheet.dart';
 import 'auth_controller.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -28,8 +29,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final input = _inputController.text.trim();
     if (AuthRepository.extractLoginToken(input) == null) {
       setState(() {
-        _localError =
-            'لینک یا کد ورود معتبر نیست. لینک دائمی (شبیه ‎/u/…‎) یا کد ۳۲ رقمی را وارد کنید.';
+        _localError = 'لینک یا کد ورود معتبر نیست. لینک دائمی (شبیه ‎/u/…‎) یا کد ۳۲ رقمی را وارد کنید.';
       });
       return;
     }
@@ -134,7 +134,9 @@ class _LoginScreenState extends State<LoginScreen> {
                             Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
-                                color: scheme.errorContainer.withValues(alpha: 0.7),
+                                color: scheme.errorContainer.withValues(
+                                  alpha: 0.7,
+                                ),
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Row(
@@ -149,10 +151,11 @@ class _LoginScreenState extends State<LoginScreen> {
                                   Expanded(
                                     child: Text(
                                       errorText,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: scheme.onErrorContainer,
-                                        height: 1.6,
-                                      ),
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: scheme.onErrorContainer,
+                                            height: 1.6,
+                                          ),
                                     ),
                                   ),
                                 ],
@@ -166,9 +169,50 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ? const SizedBox(
                                     width: 22,
                                     height: 22,
-                                    child: CircularProgressIndicator(strokeWidth: 2.4),
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.4,
+                                    ),
                                   )
                                 : const Text('ورود به قسطم'),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            'ورود به قسطم به معنای پذیرش قوانین استفاده و حریم خصوصی است.',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurface.withValues(alpha: 0.65),
+                              height: 1.6,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 2,
+                            runSpacing: 2,
+                            children: [
+                              _LegalLink(
+                                label: 'قوانین استفاده',
+                                onTap: () => showLegalSheet(
+                                  context,
+                                  initialSection: LegalSection.terms,
+                                ),
+                              ),
+                              Text(
+                                '·',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurface.withValues(
+                                    alpha: 0.45,
+                                  ),
+                                ),
+                              ),
+                              _LegalLink(
+                                label: 'حریم خصوصی',
+                                onTap: () => showLegalSheet(
+                                  context,
+                                  initialSection: LegalSection.privacy,
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -198,6 +242,37 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LegalLink extends StatelessWidget {
+  const _LegalLink({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return TextButton(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, 32),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: scheme.primary,
+          fontWeight: FontWeight.w600,
+          decoration: TextDecoration.underline,
+          decorationColor: scheme.primary,
         ),
       ),
     );
