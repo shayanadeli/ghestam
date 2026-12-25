@@ -35,3 +35,8 @@
 # Preserve annotations/generics used by reflection and serialization.
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, Exceptions
 -keep class * extends java.lang.annotation.Annotation { *; }
+
+# R8 compile-time annotation fixes
+# Please add these rules to your existing keep rules in order to suppress warnings.
+# This is generated automatically by the Android Gradle plugin.
+-dontwarn javax.lang.model.element.Modifier
